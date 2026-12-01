@@ -255,7 +255,8 @@ mf_prior_scale_mixture <- function(data,
                                                             "per_scale_laplace"),
                                    null_prior_init      = 0,
                                    grid_multiplier      = sqrt(2),
-                                   min_bins_per_ebnm_group = 1L) {
+                                   min_bins_per_ebnm_group = 1L,
+                                   mixture_weights = NULL) {
   prior_variance_scope <- match.arg(prior_variance_scope)
   if (!inherits(data, "mf_individual")) {
     stop("`data` must be an mf_individual object.")
@@ -279,6 +280,17 @@ mf_prior_scale_mixture <- function(data,
   pi_weights           <- vector("list", M)
 
   use_user_grid <- !is.null(prior_variance_grid)
+  if (use_user_grid && (!is.numeric(prior_variance_grid) ||
+      !length(prior_variance_grid) || any(!is.finite(prior_variance_grid)) ||
+      any(prior_variance_grid <= 0)))
+    stop("prior_variance_grid must contain positive finite non-null variances")
+  if (!is.null(mixture_weights)) {
+    if (!use_user_grid || use_ebnm || !is.numeric(mixture_weights) ||
+        length(mixture_weights) != length(prior_variance_grid) + 1L ||
+        any(!is.finite(mixture_weights)) || any(mixture_weights < 0) ||
+        abs(sum(mixture_weights) - 1) > 1e-8)
+      stop("mixture_weights requires a normal-mixture grid and weights for c(0, prior_variance_grid) summing to one")
+  }
   fill_pi_weights <- function(pi_kvec, n_groups)
     matrix(pi_kvec, nrow = n_groups, ncol = length(pi_kvec), byrow = TRUE)
 
@@ -352,7 +364,7 @@ mf_prior_scale_mixture <- function(data,
       } else {
         out <- init_ebnm_prior_per_scale(
           Y_m         = data$D[[m]],
-          X           = X,
+          X           = mf_design(data, m),
           prior_class = prior_class,
           groups      = groups_m,
           na_idx      = data$na_idx[[m]]
@@ -377,6 +389,7 @@ mf_prior_scale_mixture <- function(data,
       V_grid[[m]] <- prior_variance_grid
       K           <- length(prior_variance_grid)
       pi_kvec     <- distribute_mixture_weights(K, null_prior_init)
+      if (!is.null(mixture_weights)) pi_kvec <- mixture_weights / sum(mixture_weights)
 
       sd_grid <- c(0, sqrt(prior_variance_grid))    # null + non-null sds
       G_prior_per_outcome[[m]] <- lapply(groups_m, function(idx) {
@@ -392,7 +405,7 @@ mf_prior_scale_mixture <- function(data,
       # Returns one G_prior entry per group, with `$idx` attached.
       out <- init_scale_mixture_prior_default(
         Y_m               = data$D[[m]],
-        X                 = X,
+        X                 = mf_design(data, m),
         prior_class       = prior_class,
         groups            = groups_m,
         grid_multiplier   = grid_multiplier,

@@ -92,7 +92,7 @@ test_that("na_idx excludes NA rows and xtx_diag_list < xtx_diag for trait with N
   expect_equal(data$xtx_diag_list[[1]], data$xtx_diag, tolerance = 1e-12)
   expect_identical(sort(data$na_idx[[2]]), sort(setdiff(seq_len(n), na_rows)))
   expect_equal(data$xtx_diag_list[[2]],
-               colSums(data$X[data$na_idx[[2]], , drop = FALSE]^2),
+               colSums(mf_design(data, 2)[data$na_idx[[2]], , drop = FALSE]^2),
                tolerance = 1e-12)
   expect_true(all(data$xtx_diag_list[[2]] < data$xtx_diag))
 })

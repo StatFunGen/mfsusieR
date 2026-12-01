@@ -293,6 +293,12 @@ mixture_posterior_laplace_per_scale <- function(bhat_slice,
   slab_idx <- if (length(fitted_g$pi) == 1L) 1L else 2L
   g_eff$scale[slab_idx] <- fitted_g$scale[slab_idx] * sqrt(V_scale)
 
+  # ebnm's fixed-g parameterization is singular at an exact point mass.
+  if (sum(g_eff$pi[g_eff$scale > 0]) == 0) {
+    zero <- matrix(0, p, T_idx)
+    return(list(pmean = zero, pmean2 = zero))
+  }
+
   fit <- ebnm::ebnm_point_laplace(
     x      = as.vector(bhat_slice),
     s      = as.vector(shat_slice),

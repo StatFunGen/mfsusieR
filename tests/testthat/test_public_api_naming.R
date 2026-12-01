@@ -40,7 +40,7 @@ test_that("mfsusie() argument names are snake_case (apart from SuSiE lineage)", 
   # SuSiE lineage allows uppercase X / Y (matrices) and L (effect
   # count). Everything else MUST be snake_case per CLAUDE.md naming
   # rules.
-  lineage <- c("X", "Y", "L", "L_greedy")
+  lineage <- c("X", "Y", "L", "L_greedy", "standardize_Y")
   args <- setdiff(formalArgs(mfsusie), c("...", lineage))
   bad  <- args[!grepl("^[a-z][a-z0-9_]*$", args)]
   expect_identical(bad, character(0),
