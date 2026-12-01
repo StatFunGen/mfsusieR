@@ -190,8 +190,18 @@ ibss_initialize.mf_individual <- function(data, params) {
   if (data$p < params$L) params$L <- data$p
 
   if (is.null(params$residual_variance)) {
-    params$residual_variance <- var_y
+    params$residual_variance <- if (identical(params$residual_variance_scope, "per_outcome")) {
+      lapply(seq_len(data$M), function(m) {
+        observed <- data$D[[m]][data$na_idx[[m]], , drop=FALSE]
+        observed <- observed[, setdiff(seq_len(ncol(observed)), data$lowc_idx[[m]]), drop=FALSE]
+        value <- sum(observed^2) / ((nrow(observed) - 1) * ncol(observed))
+        if (is.finite(value) && value > 0) value else 1
+      })
+    } else var_y
   }
+  if (identical(params$residual_variance_scope, "per_outcome") &&
+      any(lengths(params$residual_variance) != 1L))
+    stop("residual_variance_scope = 'per_outcome' requires one scalar variance per outcome.")
 
   mat_init <- initialize_susie_model(data, params, var_y)
 

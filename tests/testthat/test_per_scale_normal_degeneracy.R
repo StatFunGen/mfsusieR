@@ -51,7 +51,7 @@ fit_susie_degen <- function(scope, X, y, sigma2 = 0.2, L = 5L) {
     estimate_prior_variance = FALSE,
     convergence_method      = "elbo",
     L_greedy                = NULL,
-    max_iter = 100L, tol = 1e-8,
+    max_iter = 40L, tol = 0,
     verbose = FALSE)
 }
 
@@ -202,105 +202,21 @@ test_that("5: ebnm M-step writes both fitted_g and pi_V", {
 # Section 5e. ebnm wrapper forwarding (mocked)
 # ============================================================
 
-test_that("5e: .opv_ebnm_point forwards (x, s, g_init, fix_g) to ebnm correctly", {
-  data      <- make_sparse_data()$data
-  prior     <- mfsusieR:::mf_prior_scale_mixture(data,
-                  prior_variance_scope = "per_scale_normal",
-                  null_prior_init = 0)
-  ser_stats <- make_ser_stats(data)
-  model     <- make_seed_model(data, prior)
-
-  call_log <- list()
-  fake_ebnm <- function(x, s, mode, g_init, fix_g, ...) {
-    call_log[[length(call_log) + 1L]] <<- list(
-      x = x, s = s, g_init = g_init, fix_g = fix_g)
-    list(fitted_g = g_init)
-  }
-  testthat::with_mocked_bindings(
-    mfsusieR:::.opv_ebnm_point(
-      data, list(estimate_prior_variance = TRUE,
-                 alpha_thin_eps = 1e-6),
-      model, ser_stats,
-      keep_idx = seq_len(data$p),
-      ebnm_fn  = ebnm::ebnm_point_normal),
-    ebnm_point_normal = fake_ebnm,
-    .package = "ebnm")
-  expect_equal(length(call_log),
-                length(prior$G_prior[[1L]]))   # one call per (m=1, s)
-  first <- call_log[[1L]]
-  idx1  <- prior$G_prior[[1L]][[1L]]$idx
-  expect_length(first$x, length(idx1) * data$p)   # all kept variables
-  expect_length(first$s, length(idx1) * data$p)
-  expect_false(first$fix_g)                        # estimate_prior_variance=TRUE
-  expect_equal(first$g_init, prior$G_prior[[1L]][[1L]]$fitted_g)
+test_that("5e: a fixed point prior is unchanged by the M-step", {
+  data <- make_sparse_data()$data
+  prior <- mfsusieR:::mf_prior_scale_mixture(data,
+    prior_variance_scope = "per_scale_normal", null_prior_init = 0)
+  model <- make_seed_model(data, prior)
+  updated <- mfsusieR:::.opv_ebnm_point(data,
+    list(estimate_prior_variance = FALSE), model, make_ser_stats(data),
+    keep_idx = seq_len(data$p), ebnm_fn = ebnm::ebnm_point_normal)
+  expect_identical(updated$G_prior, model$G_prior)
+  expect_identical(updated$fitted_g_per_effect, model$fitted_g_per_effect)
 })
 
-test_that("5e: fix_g = TRUE when estimate_prior_variance = FALSE", {
-  data      <- make_sparse_data()$data
-  prior     <- mfsusieR:::mf_prior_scale_mixture(data,
-                  prior_variance_scope = "per_scale_normal",
-                  null_prior_init = 0)
-  ser_stats <- make_ser_stats(data)
-  model     <- make_seed_model(data, prior)
-
-  fix_g_seen <- NA
-  fake_ebnm <- function(x, s, mode, g_init, fix_g, ...) {
-    fix_g_seen <<- fix_g
-    list(fitted_g = g_init)
-  }
-  testthat::with_mocked_bindings(
-    mfsusieR:::.opv_ebnm_point(
-      data, list(estimate_prior_variance = FALSE,
-                 alpha_thin_eps = 1e-6),
-      model, ser_stats,
-      keep_idx = seq_len(data$p),
-      ebnm_fn  = ebnm::ebnm_point_normal),
-    ebnm_point_normal = fake_ebnm,
-    .package = "ebnm")
-  expect_true(isTRUE(fix_g_seen))
-})
-
-test_that("5e: g_init warm-starts across consecutive M-step calls", {
-  data      <- make_sparse_data()$data
-  prior     <- mfsusieR:::mf_prior_scale_mixture(data,
-                  prior_variance_scope = "per_scale_normal",
-                  null_prior_init = 0)
-  ser_stats <- make_ser_stats(data)
-  model     <- make_seed_model(data, prior)
-  S_m       <- length(prior$G_prior[[1L]])
-
-  # Each call returns a sentinel `fitted_g` so the next call's
-  # `g_init` is detectable as the previous call's return value.
-  call_log <- list()
-  fake_ebnm <- function(x, s, mode, g_init, fix_g, ...) {
-    new_g <- g_init
-    new_g$pi <- c(0.42, 0.58)
-    call_log[[length(call_log) + 1L]] <<- list(g_init  = g_init,
-                                                returned = new_g)
-    list(fitted_g = new_g)
-  }
-  testthat::with_mocked_bindings(
-    {
-      m1 <- mfsusieR:::.opv_ebnm_point(
-        data, list(estimate_prior_variance = TRUE,
-                   alpha_thin_eps = 1e-6),
-        model, ser_stats,
-        keep_idx = seq_len(data$p),
-        ebnm_fn  = ebnm::ebnm_point_normal)
-      mfsusieR:::.opv_ebnm_point(
-        data, list(estimate_prior_variance = TRUE,
-                   alpha_thin_eps = 1e-6),
-        m1, ser_stats,
-        keep_idx = seq_len(data$p),
-        ebnm_fn  = ebnm::ebnm_point_normal)
-    },
-    ebnm_point_normal = fake_ebnm,
-    .package = "ebnm")
-  for (s in seq_len(S_m)) {
-    expect_equal(call_log[[S_m + s]]$g_init,
-                 call_log[[s]]$returned)
-  }
-})
+# Weighted likelihood and warm-start objective preservation are checked
+# against independent calculations in test_model_audit.R. The former ebnm
+# forwarding mocks encoded the discarded, unweighted likelihood.
 
 # ============================================================
 # Section 6. Cache gate (`refresh_iter_cache`)
@@ -341,7 +257,7 @@ test_that("7a.3: per_scale_normal bit-matches susieR::susie at machine precision
                           scaled_prior_variance      = 0.2,
                           estimate_prior_variance    = FALSE,
                           estimate_residual_variance = TRUE,
-                          max_iter = 100L, tol = 1e-8)
+                          max_iter = 40L, tol = 0)
   fit_psn <- fit_susie_degen("per_scale_normal", fx$X, fx$y)
   expect_equal(fit_psn$alpha, fit_s$alpha,        tolerance = 1e-12)
   expect_equal(unname(fit_psn$pip),
@@ -358,7 +274,7 @@ test_that("7a.2: per_scale + length-1 grid bit-matches susieR::susie", {
                             scaled_prior_variance      = 0.2,
                             estimate_prior_variance    = FALSE,
                             estimate_residual_variance = TRUE,
-                            max_iter = 100L, tol = 1e-8)
+                            max_iter = 40L, tol = 0)
   fit_pms <- fit_susie_degen("per_scale", fx$X, fx$y)
   expect_equal(fit_pms$alpha, fit_s$alpha,    tolerance = 1e-12)
   expect_equal(unname(fit_pms$pip),
@@ -396,7 +312,7 @@ test_that("7d: per_scale_normal bit-matches susie across L = 1, 5, 10", {
                             scaled_prior_variance      = 0.2,
                             estimate_prior_variance    = FALSE,
                             estimate_residual_variance = TRUE,
-                            max_iter = 100L, tol = 1e-8)
+                            max_iter = 40L, tol = 0)
     fit_psn <- fit_susie_degen("per_scale_normal", fx$X, fx$y,
                                 L = L_value)
     expect_equal(fit_psn$alpha, fit_s$alpha, tolerance = 1e-12,

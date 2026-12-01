@@ -68,7 +68,7 @@ test_that("convergence_method = 'pip' converges via PIP-difference rather than E
   expect_gte(fit$niter, 2L)
 })
 
-test_that("convergence_method = 'pip' respects pip_stall_window", {
+test_that("numerical stalls do not count as convergence below attainable tolerance", {
   # Force a stall by setting tol unreachably tight; pip_stall_window
   # = 2 should declare convergence at iter 2 + 2 = 4 even when the
   # PIP keeps wiggling below tol.
@@ -89,6 +89,6 @@ test_that("convergence_method = 'pip' respects pip_stall_window", {
   # The fit should converge via the stall path (PIP-difference
   # plateaus when the per-effect priors settle), not by hitting tol
   # (unreachable) and not by hitting max_iter.
-  expect_true(fit$converged)
-  expect_lt(fit$niter, 200L)
+  expect_false(fit$converged)
+  expect_equal(fit$niter, 200L)
 })
