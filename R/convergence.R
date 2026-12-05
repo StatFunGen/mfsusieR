@@ -3,7 +3,8 @@
 # Require a fixed point of the full state; retain short-cycle diagnostics
 # without mutating the posterior or declaring convergence.
 mf_convergence_state <- function(model) {
-  model[c("alpha", "mu", "mu2", "sigma2", "V", "pi_V", "fitted_g_per_effect", "G_prior")]
+  model[c("alpha", "mu", "mu2", "sigma2", "V", "pi_V", "fitted_g_per_effect", "G_prior",
+          "residual_variance_scope")]
 }
 
 mf_state_change <- function(current, previous) {
@@ -16,7 +17,14 @@ mf_state_change <- function(current, previous) {
   }
   a <- numeric_state(current); b <- numeric_state(previous)
   if (length(a) != length(b) || any(!is.finite(a)) || any(!is.finite(b))) return(Inf)
-  max(alpha_change, abs(a-b) / (1 + pmax(abs(a),abs(b))))
+  change <- max(alpha_change, abs(a-b) / (1 + pmax(abs(a),abs(b))))
+  if (identical(current$residual_variance_scope, "per_coefficient")) {
+    v <- unlist(current$sigma2, use.names=FALSE)
+    old <- unlist(previous$sigma2, use.names=FALSE)
+    if (length(v) != length(old)) return(Inf)
+    change <- max(change, abs(v-old)/pmax(old,sqrt(.Machine$double.eps)))
+  }
+  change
 }
 
 check_convergence.mf_individual <- function(data, params, model, elbo, iter) {
@@ -50,6 +58,11 @@ check_convergence.mf_individual <- function(data, params, model, elbo, iter) {
   model$runtime$mf_previous_pip <- pip
   model$runtime$mf_previous_state <- state
   model$runtime$mf_state_history <- tail(c(history, list(compact)), window)
+  if (isTRUE(params$mf_track_fit)) {
+    model$mf_tracking <- track_ibss_fit.mf_individual(
+      data, list(track_fit=TRUE), model, model$mf_tracking %||% list(),
+      iter + 1L, elbo)
+  }
   if (isTRUE(params$verbose))
     message(sprintf("iter %3d: max parameter/PIP change = %.3g%s", iter, change,
       if (is.null(model$cycle_detected)) "" else paste0("; cycle ",model$cycle_detected," (not converged)")))

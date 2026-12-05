@@ -77,12 +77,24 @@
 #' @param prior_weights optional length-p numeric vector, the
 #'   variable-selection prior. Defaults to uniform `1/p`.
 #' @param residual_variance optional list of length `M`, initial
-#'   residual variance per outcome. Defaults to the per-outcome
-#'   sample variance.
-#' @param residual_variance_scope `"per_outcome"` (default) or
-#'   `"per_scale"`. Controls the sigma2 update shape: a single
-#'   scalar per outcome (default) or one scalar per wavelet scale
-#'   per outcome.
+#'   residual variances. Each entry may be a positive scalar (broadcast
+#'   within that outcome) or a vector matching the selected noise model.
+#'   Coefficient noise initializes from the mean squared transformed response
+#'   over observed samples. Set `estimate_residual_variance = FALSE` to hold
+#'   these variances fixed.
+#' @param residual_noise `"per_coefficient"` (default), `"constant"`, or
+#'   `"per_scale"`. Independently estimate a variance per wavelet coefficient,
+#'   a variance per outcome, or a variance per wavelet scale within each outcome.
+#'   Coefficient estimates use posterior expected squared residuals divided
+#'   by the number of observed samples, with a floor of
+#'   `sqrt(.Machine$double.eps)`. Correlations between transformed coefficients
+#'   are not estimated. Masked coefficients retain their initial variances.
+#'   A warm start inherits its original noise model when both noise controls
+#'   are omitted; changing it requires a new fit.
+#' @param residual_variance_scope Compatibility alias for `residual_noise`:
+#'   `"per_outcome"` corresponds to `"constant"`; `"per_scale"` and
+#'   `"per_coefficient"` have the same names in both interfaces. Default NULL
+#'   uses `residual_noise`. Supplying conflicting controls is an error.
 #' @param standardize logical, scale `X` columns to unit variance.
 #' @param standardize_Y logical, scale each response-position column
 #'   before the wavelet transform. Default TRUE preserves the historical
@@ -264,12 +276,12 @@
 #'   \item{`pi_V`}{`list[M]` of `S_m x K` mixture-weight matrices.}
 #'   \item{`G_prior`}{`list[M]` of `list[S_m]` ash-shaped prior
 #'     records (mutated by the IBSS loop).}
-#'   \item{`sigma2`}{`list[M]`. Element m is either a scalar
-#'     (when `residual_variance_scope = "per_outcome"`, the
-#'     default) or a length-`S_m` vector of per-scale residual
-#'     variances (when `residual_variance_scope = "per_scale"`).
-#'     The richer per-scale shape is mfsusieR-specific;
-#'     downstream code reading `sigma2` should handle both.}
+#'   \item{`sigma2`}{`list[M]`. By default, element m is a length-`T_basis[m]`
+#'     vector of residual variances in packed wavelet order. Under
+#'     `residual_noise = "constant"` it is a scalar, and under `"per_scale"`
+#'     it is a length-`S_m` vector. Scalar outcomes have one variance in all modes.}
+#'   \item{`residual_noise`, `residual_variance_scope`}{The selected noise model
+#'     and its compatibility name.}
 #'   \item{`elbo`}{numeric vector of ELBO values per iteration.}
 #'   \item{`niter`, `converged`}{IBSS termination metadata.}
 #'   \item{`pip`}{length-p posterior inclusion probabilities.}
@@ -304,8 +316,7 @@ mfsusie <- function(X, Y,
                     cross_outcome_prior       = NULL,
                     prior_weights             = NULL,
                     residual_variance         = NULL,
-                    residual_variance_scope   = c("per_outcome",
-                                                  "per_scale"),
+                    residual_variance_scope   = NULL,
                     standardize               = TRUE,
                     intercept                 = TRUE,
                     max_iter                  = 50,
@@ -341,7 +352,8 @@ mfsusie <- function(X, Y,
                                                   "aggregated",
                                                   "lead"),
                     standardize_Y             = TRUE,
-                    mixture_weights           = NULL) {
+                    mixture_weights           = NULL,
+                    residual_noise            = c("per_coefficient", "constant", "per_scale")) {
   if (!is.logical(small_sample_correction) ||
       length(small_sample_correction) != 1L ||
       is.na(small_sample_correction)) {
@@ -350,7 +362,11 @@ mfsusie <- function(X, Y,
   prior_variance_scope    <- match.arg(prior_variance_scope)
   if (!is.logical(standardize_Y) || length(standardize_Y) != 1L || is.na(standardize_Y))
     stop("standardize_Y must be TRUE or FALSE")
-  residual_variance_scope <- match.arg(residual_variance_scope)
+  noise_controls <- mf_residual_noise_controls(
+    if (missing(residual_noise)) NULL else match.arg(residual_noise),
+    residual_variance_scope, model_init)
+  residual_noise <- noise_controls$noise
+  residual_variance_scope <- noise_controls$scope
   save_mu_method          <- match.arg(save_mu_method)
 
   # Reject thinned fits as model_init: the IBSS warm-start needs the
@@ -460,6 +476,7 @@ mfsusie <- function(X, Y,
     cross_outcome_prior        = cross_outcome_prior,
     residual_variance          = residual_variance,
     residual_variance_scope    = residual_variance_scope,
+    residual_noise             = residual_noise,
     estimate_residual_variance = isTRUE(estimate_residual_variance),
     estimate_prior_variance    = isTRUE(estimate_prior_variance),
     estimate_prior_method      = "EM",  # placeholder; placement is via post_loglik_prior_hook.mf_individual
@@ -474,7 +491,11 @@ mfsusie <- function(X, Y,
     n_purity                   = 100,
     intercept                  = intercept,
     standardize                = standardize,
-    track_fit                  = track_fit,
+    # Collect snapshots through our convergence hook. The backbone finalizer
+    # makes an additional scalar-only sigma2 snapshot, which cannot accept a
+    # single outcome containing a coefficient variance vector.
+    track_fit                  = FALSE,
+    mf_track_fit               = isTRUE(track_fit),
     verbose                    = verbose,
     mixture_null_weight        = mixture_null_weight,
     alpha_thin_eps             = alpha_thin_eps,
@@ -489,7 +510,7 @@ mfsusie <- function(X, Y,
     # rather than leaving it NULL (NULL would trip an `&& nrow(...) == 1`
     # short-circuit when use_NIG is undefined).
     use_NIG                    = FALSE,
-    residual_variance_lowerbound = 0,
+    residual_variance_lowerbound = if (residual_noise == "per_coefficient") sqrt(.Machine$double.eps) else 0,
     residual_variance_upperbound = Inf,
     model_init                 = model_init,
     small_sample_correction    = small_sample_correction,
@@ -504,6 +525,13 @@ mfsusie <- function(X, Y,
   #    work dispatches to the .mf_individual / .mfsusie S3 methods
   #    registered by `.onLoad`.
   fit <- susie_workhorse(data, params)
+  if (isTRUE(track_fit)) {
+    fit$trace <- track_ibss_fit.mf_individual(
+      data, list(track_fit=TRUE), fit, fit$mf_tracking %||% list(),
+      fit$niter + 1L, fit$elbo)
+    fit$trace <- make_susie_track_history(fit)
+    fit$mf_tracking <- NULL
+  }
 
   # Fix 3: filter CS whose lead-SNP PIP falls below cs_min_lead_pip.
   # Targets spurious extra CS formed by null effects in per_scale_normal

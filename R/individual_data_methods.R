@@ -101,9 +101,18 @@ compute_ser_statistics.mf_individual <- function(data, params, model, l, ...) {
 mf_sigma2_per_position <- function(data, model, m) {
   sigma2_m <- model$sigma2[[m]]
   T_pad    <- data$T_basis[m]
+  if (!is.numeric(sigma2_m) || any(!is.finite(sigma2_m)) || any(sigma2_m <= 0))
+    stop("Residual variances must be positive and finite")
+  if (identical(model$residual_variance_scope, "per_coefficient")) {
+    if (length(sigma2_m) != T_pad)
+      stop("Coefficient noise requires one residual variance per wavelet coefficient")
+    return(sigma2_m)
+  }
   if (length(sigma2_m) == 1L) {
     rep(sigma2_m, T_pad)
   } else {
+    if (length(sigma2_m) != length(data$scale_index[[m]]))
+      stop("Scale noise requires one residual variance per wavelet scale")
     v <- numeric(T_pad)
     for (s in seq_along(sigma2_m)) {
       v[data$scale_index[[m]][[s]]] <- sigma2_m[s]
@@ -442,7 +451,8 @@ mf_get_ER2_per_position <- function(data, model, m) {
 #' `mf_get_ER2_per_position`, then aggregates to the shape selected
 #' by `params$residual_variance_scope`:
 #' - `"per_outcome"` (shared per outcome): `sigma2_m = sum_t ER2_m[t] / (n * T_pad[m])`
-#' - `"per_scale"` (default): per scale `s`,
+#' - `"per_coefficient"` (public default): `sigma2_{m,t} = ER2_m[t] / n`
+#' - `"per_scale"`: per scale `s`,
 #'   `sigma2_{m,s} = sum_{t in idx_s} ER2_m[t] / (n * |idx_s|)`
 #'
 #' @references
@@ -450,16 +460,23 @@ mf_get_ER2_per_position <- function(data, model, m) {
 #' @keywords internal
 #' @noRd
 update_variance_components.mf_individual <- function(data, params, model, ...) {
-  method <- params$residual_variance_scope %||% "per_scale"
-  if (!method %in% c("per_scale", "per_outcome")) {
-    stop("`residual_variance_scope` must be one of 'per_scale' or 'per_outcome'.")
+  method <- params$residual_variance_scope %||% model$residual_variance_scope %||% "per_scale"
+  if (!method %in% c("per_coefficient", "per_scale", "per_outcome")) {
+    stop("`residual_variance_scope` must be one of 'per_coefficient', 'per_scale' or 'per_outcome'.")
   }
   for (m in seq_len(data$M)) {
     er2_t <- mf_get_ER2_per_position(data, model, m)
     n     <- length(data$na_idx[[m]])
     lb <- params$residual_variance_lowerbound %||% 1e-8
     keep <- setdiff(seq_along(er2_t), data$lowc_idx[[m]])
-    if (method == "per_outcome") {
+    if (method == "per_coefficient") {
+      lb <- max(lb, sqrt(.Machine$double.eps))
+      v <- mf_sigma2_per_position(data, model, m)
+      # Masked coefficients contribute no likelihood; retain their initialized
+      # positive variances rather than fitting a meaningless zero residual.
+      v[keep] <- pmax(er2_t[keep] / n, lb)
+      model$sigma2[[m]] <- v
+    } else if (method == "per_outcome") {
       if (length(keep)) model$sigma2[[m]] <- max(sum(er2_t[keep]) / (n * length(keep)), lb)
     } else {
       indx_m <- data$scale_index[[m]]
@@ -471,6 +488,9 @@ update_variance_components.mf_individual <- function(data, params, model, ...) {
       model$sigma2[[m]] <- sigma2_per_scale
     }
   }
+  model$residual_variance_scope <- method
+  model$residual_noise <- switch(method, per_outcome="constant", per_scale="per_scale",
+                                 per_coefficient="per_coefficient")
   refresh_iter_cache.mf_individual(data, model)
 }
 

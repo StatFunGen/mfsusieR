@@ -16,7 +16,7 @@ mfsusie(
   cross_outcome_prior = NULL,
   prior_weights = NULL,
   residual_variance = NULL,
-  residual_variance_scope = c("per_outcome", "per_scale"),
+  residual_variance_scope = NULL,
   standardize = TRUE,
   intercept = TRUE,
   max_iter = 50,
@@ -50,7 +50,8 @@ mfsusie(
   attach_smoothing_inputs = TRUE,
   save_mu_method = c("complete", "aggregated", "lead"),
   standardize_Y = TRUE,
-  mixture_weights = NULL
+  mixture_weights = NULL,
+  residual_noise = c("per_coefficient", "constant", "per_scale")
 )
 }
 \arguments{
@@ -117,13 +118,16 @@ combiner is shipped, so most users leave this \code{NULL}.}
 variable-selection prior. Defaults to uniform \code{1/p}.}
 
 \item{residual_variance}{optional list of length \code{M}, initial
-residual variance per outcome. Defaults to the per-outcome
-sample variance.}
+residual variances. Each entry may be a positive scalar (broadcast
+within that outcome) or a vector matching the selected noise model.
+Coefficient noise initializes from the mean squared transformed response
+over observed samples. Set \code{estimate_residual_variance = FALSE} to hold
+these variances fixed.}
 
-\item{residual_variance_scope}{\code{"per_outcome"} (default) or
-\code{"per_scale"}. Controls the sigma2 update shape: a single
-scalar per outcome (default) or one scalar per wavelet scale
-per outcome.}
+\item{residual_variance_scope}{Compatibility alias for \code{residual_noise}:
+\code{"per_outcome"} corresponds to \code{"constant"}; \code{"per_scale"} and
+\code{"per_coefficient"} have the same names in both interfaces. Default NULL
+uses \code{residual_noise}. Supplying conflicting controls is an error.}
 
 \item{standardize}{logical, scale \code{X} columns to unit variance.}
 
@@ -324,6 +328,16 @@ to FALSE. Centering is retained.}
 \code{c(0, prior_variance_grid)}; must sum to one. Applies to per_outcome
 and per_scale normal mixtures. Overrides null_prior_init. Set
 estimate_prior_variance to FALSE to hold this ash prior fixed.}
+
+\item{residual_noise}{\code{"per_coefficient"} (default), \code{"constant"}, or
+\code{"per_scale"}. Independently estimate a variance per wavelet coefficient,
+a variance per outcome, or a variance per wavelet scale within each outcome.
+Coefficient estimates use posterior expected squared residuals divided
+by the number of observed samples, with a floor of
+\code{sqrt(.Machine$double.eps)}. Correlations between transformed coefficients
+are not estimated. Masked coefficients retain their initial variances.
+A warm start inherits its original noise model when both noise controls
+are omitted; changing it requires a new fit.}
 }
 \value{
 A list of class \code{c("mfsusie", "susie")} carrying:
@@ -335,12 +349,12 @@ moment in the wavelet domain.}
 \item{\code{pi_V}}{\code{list[M]} of \verb{S_m x K} mixture-weight matrices.}
 \item{\code{G_prior}}{\code{list[M]} of \code{list[S_m]} ash-shaped prior
 records (mutated by the IBSS loop).}
-\item{\code{sigma2}}{\code{list[M]}. Element m is either a scalar
-(when \code{residual_variance_scope = "per_outcome"}, the
-default) or a length-\code{S_m} vector of per-scale residual
-variances (when \code{residual_variance_scope = "per_scale"}).
-The richer per-scale shape is mfsusieR-specific;
-downstream code reading \code{sigma2} should handle both.}
+\item{\code{sigma2}}{\code{list[M]}. By default, element m is a length-\code{T_basis[m]}
+vector of residual variances in packed wavelet order. Under
+\code{residual_noise = "constant"} it is a scalar, and under \code{"per_scale"}
+it is a length-\code{S_m} vector. Scalar outcomes have one variance in all modes.}
+\item{\code{residual_noise}, \code{residual_variance_scope}}{The selected noise model
+and its compatibility name.}
 \item{\code{elbo}}{numeric vector of ELBO values per iteration.}
 \item{\code{niter}, \code{converged}}{IBSS termination metadata.}
 \item{\code{pip}}{length-p posterior inclusion probabilities.}

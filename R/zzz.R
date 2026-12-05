@@ -19,6 +19,7 @@ initialize_susie_model     <- NULL
 initialize_fitted          <- NULL
 get_cs                     <- NULL
 make_track_snapshot        <- NULL
+make_susie_track_history   <- NULL
 vloglik_point_laplace      <- NULL
 
 #' @keywords internal
@@ -37,7 +38,8 @@ vloglik_point_laplace      <- NULL
                "initialize_susie_model",
                "initialize_fitted",
                "get_cs",
-               "make_track_snapshot")) {
+               "make_track_snapshot",
+               "make_susie_track_history")) {
     assign(fn, get(fn, envir = susie_ns), envir = pkg_ns)
   }
   assign("vloglik_point_laplace",

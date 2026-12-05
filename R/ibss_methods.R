@@ -190,7 +190,9 @@ ibss_initialize.mf_individual <- function(data, params) {
   if (data$p < params$L) params$L <- data$p
 
   if (is.null(params$residual_variance)) {
-    params$residual_variance <- if (identical(params$residual_variance_scope, "per_outcome")) {
+    params$residual_variance <- if (identical(params$residual_variance_scope, "per_coefficient")) {
+      mf_initial_coefficient_variances(data)
+    } else if (identical(params$residual_variance_scope, "per_outcome")) {
       lapply(seq_len(data$M), function(m) {
         observed <- data$D[[m]][data$na_idx[[m]], , drop=FALSE]
         observed <- observed[, setdiff(seq_len(ncol(observed)), data$lowc_idx[[m]]), drop=FALSE]
@@ -202,6 +204,10 @@ ibss_initialize.mf_individual <- function(data, params) {
   if (identical(params$residual_variance_scope, "per_outcome") &&
       any(lengths(params$residual_variance) != 1L))
     stop("residual_variance_scope = 'per_outcome' requires one scalar variance per outcome.")
+
+  scope <- params$residual_variance_scope %||% "per_scale"
+  params$residual_variance <- mf_validate_residual_variances(
+    params$residual_variance, data, scope)
 
   mat_init <- initialize_susie_model(data, params, var_y)
 
@@ -219,6 +225,11 @@ ibss_initialize.mf_individual <- function(data, params) {
     mat_init$lbf <- rep(NA_real_, params$L)
   }
 
+  mat_init$sigma2 <- mf_validate_residual_variances(mat_init$sigma2, data, scope)
+  mat_init$residual_variance_scope <- scope
+  mat_init$residual_noise <- switch(scope, per_outcome="constant", per_scale="per_scale",
+                                    per_coefficient="per_coefficient")
+
   fitted     <- initialize_fitted(data, mat_init)
 
   model_class <- class(mat_init)
@@ -231,6 +242,10 @@ ibss_initialize.mf_individual <- function(data, params) {
   # update.
   if (inherits(data, "mf_individual")) {
     model <- refresh_iter_cache.mf_individual(data, model)
+  }
+  if (isTRUE(params$mf_track_fit)) {
+    model$mf_tracking <- track_ibss_fit.mf_individual(
+      data, list(track_fit=TRUE), model, list(), 1L, NULL)
   }
   model
 }
