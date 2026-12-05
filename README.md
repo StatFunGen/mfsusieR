@@ -56,6 +56,25 @@ be sufficient.
 
 ## Quick start
 
+Residual noise now defaults to `residual_noise = "per_coefficient"`: each
+wavelet coefficient within each outcome has an independent residual variance.
+The update divides posterior expected residual sums of squares by the number
+of observed samples for that outcome, as in the coefficient-noise model in
+`fsusieR` and `mvf.susie.alpha`. It includes posterior uncertainty and uses a
+positive variance floor; correlations induced by interpolation remain ignored.
+
+`fit$sigma2[[m]]` is consequently a vector in packed wavelet order. Scalar
+outcomes have one entry. Use `residual_noise = "constant"` for one variance per
+outcome or `residual_noise = "per_scale"` to pool within wavelet scales.
+The existing `residual_variance_scope = "per_outcome"` and `"per_scale"`
+settings remain supported. Conflicting settings are rejected. Warm starts
+inherit their original noise model.
+
+To hold variances fixed, supply `residual_variance` as a list of scalars or
+coefficient vectors and set `estimate_residual_variance = FALSE`. Response
+standardization defaults are unchanged; to work in the original response
+units, set both `standardize_Y = FALSE` and `wavelet_standardize = FALSE`.
+
 See the [pkgdown website](https://statfungen.github.io/mfsusieR/),
 in particular the
 [Getting Started](https://statfungen.github.io/mfsusieR/articles/getting_started.html)

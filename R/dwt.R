@@ -59,7 +59,8 @@ mf_dwt <- function(Y_m,
                    filter_number    = 10,
                    family           = "DaubLeAsymm",
                    wavelet_standardize = FALSE,
-                   verbose          = FALSE) {
+                   verbose          = FALSE,
+                   standardize_Y    = TRUE) {
   if (!is.matrix(Y_m)) {
     Y_m <- as.matrix(Y_m)
   }
@@ -82,9 +83,10 @@ mf_dwt <- function(Y_m,
   # Per-column center + sd scale. col_scale floors zero-variance
   # columns at csd = 1, so the scalar / constant-column case is
   # handled the same way as any zero-variance functional column.
-  Y_scaled      <- col_scale(Y_remapped, center = TRUE, scale = TRUE)
+  Y_scaled      <- col_scale(Y_remapped, center = TRUE, scale = standardize_Y)
   column_center <- attr(Y_scaled, "scaled:center")
   column_scale  <- attr(Y_scaled, "scaled:scale")
+  if (is.null(column_scale)) column_scale <- rep(1, ncol(Y_scaled))
 
   T_basis <- ncol(Y_remapped)
 

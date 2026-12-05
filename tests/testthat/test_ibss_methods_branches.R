@@ -32,7 +32,7 @@ test_that("track_ibss_fit.mf_individual exercises the recording branch when trac
   # The hook builds per-iteration snapshots when track_fit is
   # TRUE; the final fit has them stripped by susieR's cleanup,
   # so we assert run-to-completion rather than slot presence.
-  fit <- fsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, d$Y, d$X, L = 2, max_iter = 5, track_fit = TRUE,
+  fit <- fsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, d$Y, d$X, L = 2, L_greedy = NULL, max_iter = 5, track_fit = TRUE,
                 verbose = FALSE)
   expect_true(fit$converged || fit$niter == 5L)
 })

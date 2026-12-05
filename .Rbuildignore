@@ -16,3 +16,4 @@
 ^\.pixi$
 ^pkgdown$
 ^tests/testthat/scripts$
+^tmp$

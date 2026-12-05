@@ -26,7 +26,8 @@ make_toy_smoke <- function(n = 30, J = 8, T_per_outcome = c(64L, 32L),
 test_that("mfsusie() runs end-to-end on a toy fixture and returns a fit of class c('mfsusie', 'susie')", {
   toy <- make_toy_smoke()
 
-  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 30, verbose = FALSE)
+  fit <- mfsusie(convergence_method = "elbo", alpha_thin_eps = 0, mixture_null_weight = 0,
+    wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 30, verbose = FALSE)
 
   expect_s3_class(fit, c("mfsusie", "susie"), exact = FALSE)
   expect_true(is.list(fit))
@@ -64,14 +65,12 @@ test_that("mfsusie() runs end-to-end on a toy fixture and returns a fit of class
 
 test_that("mfsusie() ELBO is non-decreasing across iterations (within numerical tolerance)", {
   toy <- make_toy_smoke()
-  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 50, verbose = FALSE)
+  fit <- mfsusie(convergence_method = "elbo", alpha_thin_eps = 0, mixture_null_weight = 0,
+    wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 50, verbose = FALSE)
 
-  # Skip the first ELBO diff: the initial sigma2 (var(Y) guess) gets
-  # replaced by its first closed-form update, which is a one-shot
-  # non-monotone step. Post-iter-1 the trajectory must be monotone
-  # within numerical tolerance (mvsusieR pattern).
+  # Every computed sweep is included; an initial decrease is a bug.
   if (length(fit$elbo) > 2L) {
-    expect_true(all(diff(fit$elbo)[-1] >= -1e-6),
+    expect_true(all(diff(fit$elbo) >= -1e-6),
                 info = paste("ELBO not monotone after iter 1:",
                              paste(round(diff(fit$elbo), 6), collapse = " ")))
   }
@@ -81,7 +80,8 @@ test_that("mfsusie() ELBO is non-decreasing across iterations (within numerical 
 
 test_that("mfsusie() fit fields contain no NaN / NA in alpha, mu, mu2, pip, elbo", {
   toy <- make_toy_smoke()
-  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 30, verbose = FALSE)
+  fit <- mfsusie(convergence_method = "elbo", alpha_thin_eps = 0, mixture_null_weight = 0,
+    wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 30, verbose = FALSE)
 
   expect_false(any(is.na(fit$alpha)))
   expect_false(any(is.nan(fit$alpha)))
@@ -92,18 +92,15 @@ test_that("mfsusie() fit fields contain no NaN / NA in alpha, mu, mu2, pip, elbo
     }
   }
   expect_false(any(is.na(fit$pip)))
-  # `fit$elbo[1]` is intentionally `NA_real_` (the iter-1 ELBO is
-  # computed against the initial sigma2 = var(Y) before its first
-  # M-step and is masked so plotters / `diff()` paths see only
-  # comparable values). Check the post-iter-1 entries for NA.
-  expect_false(any(is.na(fit$elbo[-1L])))
+  expect_false(any(is.na(fit$elbo)))
 })
 
 # ---- Y_grid + X_eff are attached by default --------------------
 
 test_that("mfsusie() attaches Y_grid + X_eff by default and can opt out", {
   toy <- make_toy_smoke()
-  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 30, verbose = FALSE)
+  fit <- mfsusie(convergence_method = "elbo", alpha_thin_eps = 0, mixture_null_weight = 0,
+    wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 5, max_iter = 30, verbose = FALSE)
   expect_true(!is.null(fit$Y_grid))
   expect_identical(length(fit$Y_grid), length(toy$Y))
   for (m in seq_along(fit$Y_grid)) {
@@ -127,7 +124,8 @@ test_that("mfsusie() attaches Y_grid + X_eff by default and can opt out", {
 
 test_that("mfsusie() works with M = 1 single-modality input", {
   toy <- make_toy_smoke(T_per_outcome = 64L)
-  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 3, max_iter = 30, verbose = FALSE)
+  fit <- mfsusie(convergence_method = "elbo", alpha_thin_eps = 0, mixture_null_weight = 0,
+    wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 3, max_iter = 30, verbose = FALSE)
   expect_s3_class(fit, "mfsusie")
   expect_identical(length(fit$mu[[1]]), 1L)
   expect_true(is.numeric(fit$pip))
@@ -137,7 +135,8 @@ test_that("mfsusie() works with M = 1 single-modality input", {
 
 test_that("mfsusie(L_greedy = K) runs without error and respects the saturation bound", {
   toy <- make_toy_smoke()
-  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 8, L_greedy = 2, greedy_lbf_cutoff = 0.1,
+  fit <- mfsusie(convergence_method = "elbo", alpha_thin_eps = 0, mixture_null_weight = 0,
+    wavelet_qnorm = FALSE, wavelet_standardize = FALSE, toy$X, toy$Y, L = 8, L_greedy = 2, greedy_lbf_cutoff = 0.1,
                  max_iter = 30, verbose = FALSE)
   # The greedy outer loop trims L; final number of effects must be in [L_greedy, L].
   expect_true(nrow(fit$alpha) >= 2L)

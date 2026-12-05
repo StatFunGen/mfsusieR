@@ -34,6 +34,7 @@ compute_residuals.mf_individual <- function(data, params, model, l, ...) {
 
   alpha_l <- model$alpha[l, ]
   for (m in seq_len(M)) {
+    X <- mf_design(data, m)
     # alpha_l . mu_l[[m]] is p x T_basis[m]; X is n x p. Xb is n x T_basis[m].
     b_lm  <- alpha_l * model$mu[[l]][[m]]
     Xb_lm <- X %*% b_lm
@@ -100,9 +101,18 @@ compute_ser_statistics.mf_individual <- function(data, params, model, l, ...) {
 mf_sigma2_per_position <- function(data, model, m) {
   sigma2_m <- model$sigma2[[m]]
   T_pad    <- data$T_basis[m]
+  if (!is.numeric(sigma2_m) || any(!is.finite(sigma2_m)) || any(sigma2_m <= 0))
+    stop("Residual variances must be positive and finite")
+  if (identical(model$residual_variance_scope, "per_coefficient")) {
+    if (length(sigma2_m) != T_pad)
+      stop("Coefficient noise requires one residual variance per wavelet coefficient")
+    return(sigma2_m)
+  }
   if (length(sigma2_m) == 1L) {
     rep(sigma2_m, T_pad)
   } else {
+    if (length(sigma2_m) != length(data$scale_index[[m]]))
+      stop("Scale noise requires one residual variance per wavelet scale")
     v <- numeric(T_pad)
     for (s in seq_along(sigma2_m)) {
       v[data$scale_index[[m]][[s]]] <- sigma2_m[s]
@@ -191,6 +201,8 @@ loglik.mf_individual <- function(data, params, model, V, ser_stats, l = NULL,
     # `per_outcome` (length 1) and `per_scale` (length S_m).
     for (s in seq_along(G_m)) {
       idx <- G_m[[s]]$idx
+      idx <- setdiff(idx, data$lowc_idx[[m]])
+      if (!length(idx)) next
       g_s <- G_m[[s]]$fitted_g
       b_sub <- Bhat_m[, idx, drop = FALSE]
       s_sub <- Shat_m[, idx, drop = FALSE]
@@ -206,6 +218,8 @@ loglik.mf_individual <- function(data, params, model, V, ser_stats, l = NULL,
                                   g_s$sd, g_s$pi, V_scale = V)
       }
     }
+    if (length(lbf_m) == 1L) lbf_m <- rep(lbf_m, data$p)
+    lbf_m[data$xtx_diag_list[[m]] == 0] <- 0
     outcome_lbfs[[m]] <- lbf_m
   }
 
@@ -218,18 +232,15 @@ loglik.mf_individual <- function(data, params, model, V, ser_stats, l = NULL,
   # rather than passing a marker vector to the susieR helper).
   zero_pw <- data$xtx_diag == 0
   if (any(zero_pw)) lbf_combined[zero_pw] <- 0
-  lpo       <- lbf_combined + log(model$pi + sqrt(.Machine$double.eps))
+  # A zero prior weight excludes a predictor exactly, including a strong one.
+  lpo       <- lbf_combined + log(model$pi)
   m_max     <- max(lpo)
   w         <- exp(lpo - m_max)
   alpha     <- w / sum(w)
   lbf_model <- m_max + log(sum(w))
 
   if (!is.null(l)) {
-    # `update_alpha = FALSE` is used by the post-iteration KL refresh
-    # in `get_objective.mfsusie`: we want a fresh per-effect lbf[l]
-    # against the iter-final pi_V, but the variational posterior's
-    # alpha[l] is part of the q_t we are evaluating against and must
-    # stay frozen during the refresh.
+    # An optional frozen-alpha evidence read never changes the stored KL.
     if (update_alpha) model$alpha[l, ] <- alpha
     model$lbf[l]            <- lbf_model
     model$lbf_variable[l, ] <- lbf_combined
@@ -276,6 +287,8 @@ calculate_posterior_moments.mf_individual <- function(data, params, model, V, l,
     mu2_lm <- matrix(0, nrow = p, ncol = data$T_basis[m])
     for (s in seq_along(G_m)) {
       idx   <- G_m[[s]]$idx
+      idx <- setdiff(idx, data$lowc_idx[[m]])
+      if (!length(idx)) next
       g_s   <- G_m[[s]]$fitted_g
       b_sub <- bhat_m[, idx, drop = FALSE]
       s_sub <- shat_m[, idx, drop = FALSE]
@@ -334,8 +347,9 @@ SER_posterior_e_loglik.mf_individual <- function(data, params, model, l, ...) {
     sumpwEb2_t <- colSums(pw * Eb2_m)
     quad_t     <- sumR2_t - 2 * sumRXEb_t + sumpwEb2_t
 
-    out <- out + sum(-0.5 * n * log(2 * pi * sigma2_per_pos) -
-                     0.5 * quad_t / sigma2_per_pos)
+    keep <- setdiff(seq_along(quad_t), data$lowc_idx[[m]])
+    out <- out + sum((-0.5 * n * log(2 * pi * sigma2_per_pos) -
+                     0.5 * quad_t / sigma2_per_pos)[keep])
   }
   out
 }
@@ -361,8 +375,9 @@ compute_kl.mf_individual <- function(data, params, model, l, ...) {
     n     <- length(idx_m)
     sigma2_per_pos <- mf_sigma2_per_position(data, model, m)
     sumR2_t <- colSums(R_m * R_m)
-    L_null  <- L_null + sum(-0.5 * n * log(2 * pi * sigma2_per_pos) -
-                            0.5 * sumR2_t / sigma2_per_pos)
+    keep <- setdiff(seq_along(sumR2_t), data$lowc_idx[[m]])
+    L_null  <- L_null + sum((-0.5 * n * log(2 * pi * sigma2_per_pos) -
+                            0.5 * sumR2_t / sigma2_per_pos)[keep])
   }
   loglik_term <- model$lbf[l] + L_null
   # Generic dispatch (not the explicit `.mf_individual`) so any future
@@ -408,7 +423,7 @@ neg_loglik.mf_individual <- function(data, params, model, V_param, ser_stats, ..
 #' @keywords internal
 #' @noRd
 mf_get_ER2_per_position <- function(data, model, m) {
-  X     <- data$X
+  X     <- mf_design(data, m)
   pw    <- data$xtx_diag_list[[m]]
   idx_m <- data$na_idx[[m]]
   T_pad <- data$T_basis[m]
@@ -436,7 +451,8 @@ mf_get_ER2_per_position <- function(data, model, m) {
 #' `mf_get_ER2_per_position`, then aggregates to the shape selected
 #' by `params$residual_variance_scope`:
 #' - `"per_outcome"` (shared per outcome): `sigma2_m = sum_t ER2_m[t] / (n * T_pad[m])`
-#' - `"per_scale"` (default): per scale `s`,
+#' - `"per_coefficient"` (public default): `sigma2_{m,t} = ER2_m[t] / n`
+#' - `"per_scale"`: per scale `s`,
 #'   `sigma2_{m,s} = sum_{t in idx_s} ER2_m[t] / (n * |idx_s|)`
 #'
 #' @references
@@ -444,24 +460,37 @@ mf_get_ER2_per_position <- function(data, model, m) {
 #' @keywords internal
 #' @noRd
 update_variance_components.mf_individual <- function(data, params, model, ...) {
-  method <- params$residual_variance_scope %||% "per_scale"
-  if (!method %in% c("per_scale", "per_outcome")) {
-    stop("`residual_variance_scope` must be one of 'per_scale' or 'per_outcome'.")
+  method <- params$residual_variance_scope %||% model$residual_variance_scope %||% "per_scale"
+  if (!method %in% c("per_coefficient", "per_scale", "per_outcome")) {
+    stop("`residual_variance_scope` must be one of 'per_coefficient', 'per_scale' or 'per_outcome'.")
   }
   for (m in seq_len(data$M)) {
     er2_t <- mf_get_ER2_per_position(data, model, m)
     n     <- length(data$na_idx[[m]])
     lb <- params$residual_variance_lowerbound %||% 1e-8
-    if (method == "per_outcome") {
-      model$sigma2[[m]] <- max(sum(er2_t) / (n * data$T_basis[m]), lb)
+    keep <- setdiff(seq_along(er2_t), data$lowc_idx[[m]])
+    if (method == "per_coefficient") {
+      lb <- max(lb, sqrt(.Machine$double.eps))
+      v <- mf_sigma2_per_position(data, model, m)
+      # Masked coefficients contribute no likelihood; retain their initialized
+      # positive variances rather than fitting a meaningless zero residual.
+      v[keep] <- pmax(er2_t[keep] / n, lb)
+      model$sigma2[[m]] <- v
+    } else if (method == "per_outcome") {
+      if (length(keep)) model$sigma2[[m]] <- max(sum(er2_t[keep]) / (n * length(keep)), lb)
     } else {
       indx_m <- data$scale_index[[m]]
-      sigma2_per_scale <- vapply(indx_m, function(idx) {
+      sigma2_per_scale <- vapply(seq_along(indx_m), function(s) {
+        idx <- intersect(indx_m[[s]], keep)
+        if (!length(idx)) return(model$sigma2[[m]][s])
         max(sum(er2_t[idx]) / (n * length(idx)), lb)
       }, numeric(1))
       model$sigma2[[m]] <- sigma2_per_scale
     }
   }
+  model$residual_variance_scope <- method
+  model$residual_noise <- switch(method, per_outcome="constant", per_scale="per_scale",
+                                 per_coefficient="per_coefficient")
   refresh_iter_cache.mf_individual(data, model)
 }
 
@@ -550,6 +579,7 @@ optimize_prior_variance.mf_individual <- function(data, params, model, ser_stats
                else seq_along(zeta_l)
   if (length(keep_idx) < 1L) keep_idx <- which.max(zeta_l)
   zeta_keep <- zeta_l[keep_idx]
+  zeta_keep <- zeta_keep / sum(zeta_keep)
 
   G1      <- model$G_prior[[1L]]
   ebnm_fn <- switch(class(G1)[1L],
@@ -557,7 +587,8 @@ optimize_prior_variance.mf_individual <- function(data, params, model, ser_stats
     mixture_point_laplace_per_scale = ebnm::ebnm_point_laplace,
     NULL)
   if (!is.null(ebnm_fn)) {
-    model <- .opv_ebnm_point(data, params, model, ser_stats, keep_idx, ebnm_fn, l = l)
+    model <- .opv_ebnm_point(data, params, model, ser_stats, keep_idx, ebnm_fn,
+                             l = l, zeta_keep = zeta_keep)
   } else if (inherits(G1, c("mixture_normal", "mixture_normal_per_scale"))) {
     model <- .opv_mixsqp(data, params, model, ser_stats, keep_idx, zeta_keep, l = l)
   } else {
@@ -655,10 +686,10 @@ pre_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
 post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
                                                  l, V_init) {
   if (!isTRUE(params$estimate_prior_variance)) {
-    return(list(V = 1, model = model))
+    return(list(V = .effective_V_l(model, l, data$M), model = model))
   }
   # max_inner_em_steps caps EXTRA inner refinement cycles beyond
-  # the always-on first M-step (0 = skip). Loop exits early when
+  # the always-on first M-step (0 means exactly one M-step). Loop exits early when
   # the per-effect lbf change drops below `params$tol`.
   inner_cap <- max(0L, as.integer(params$max_inner_em_steps %||% 5L)) + 1L
   inner_tol <- params$tol %||% 1e-4
@@ -675,14 +706,14 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
       l = l, alpha = get_alpha(model, l),
       V_init = V_init)
     model <- out$model
-    if (k == inner_cap) break
     # Re-run loglik / moments / KL against the freshly-M-stepped
     # G_prior so alpha[l, ] reflects the new pi before the next
     # M-step cycle.
     model <- loglik_fn(data, params, model, V = 1, ser_stats, l)
     model <- cpm_fn(data, params, model, V = 1, l)
     model <- ckl_fn(data, params, model, l)
-    if (!is.na(prev_lbf) && abs(model$lbf[l] - prev_lbf) < inner_tol) break
+    if (k == inner_cap ||
+        (!is.na(prev_lbf) && abs(model$lbf[l] - prev_lbf) < inner_tol)) break
   }
   list(V = .effective_V_l(model, l, data$M), model = model)
 }
@@ -695,7 +726,8 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
 # pre-loglik hook overwrites V back to 1 before BF computation.
 .effective_V_l <- function(model, l, M) {
   fge_l <- model$fitted_g_per_effect[[l]]
-  if (is.null(fge_l)) return(1)
+  if (is.null(fge_l))
+    fge_l <- lapply(model$G_prior, function(gm) lapply(gm, function(gs) gs$fitted_g))
   vs <- numeric(0L)
   for (m in seq_len(M)) {
     for (s in seq_along(fge_l[[m]])) {
@@ -722,18 +754,9 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
 #' @noRd
 .opv_mixsqp <- function(data, params, model, ser_stats,
                         keep_idx, zeta_keep, l = 1L) {
-  # The joint per-effect variable posterior `model$alpha[l, ]` is
-  # the softmax of the joint log-Bayes-factor across all M outcomes
-  # and S_m scales. Adding M outcomes increases the variance of
-  # the per-variable joint lbf by ~M, so the dominant alpha values
-  # concentrate ~M-fold relative to the M = 1 case. The mixsqp
-  # M-step's regularization-to-data balance is set by
-  # `nullweight / max_alpha`; to hold this ratio fixed across M
-  # we scale `mixture_null_weight` by M. See
-  # `inst/notes/cross-package-audit-derivations.md` section 1
-  # for the full derivation.
-  mixture_null_weight <- (params$mixture_null_weight %||% 0.05) *
-                        max(1L, data$M)
+  # Each group's penalty is lambda * log(pi0), independent of M.
+  # Data weights sum to the number of observed coefficients in the group.
+  mixture_null_weight <- params$mixture_null_weight %||% 0.05
   control <- params$control_mixsqp %||% list()
   for (m in seq_len(data$M)) {
     bhat_m <- ser_stats$betahat[[m]]
@@ -753,6 +776,11 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
         bhat_slice = bhat_sub,
         shat_slice = shat_sub,
         sd_grid    = sd_grid)
+      masked <- which(idx %in% data$lowc_idx[[m]])
+      for (t in masked) {
+        rows <- 1L + (t - 1L) * length(keep_idx) + seq_along(keep_idx)
+        L_mat[rows, ] <- 1
+      }
       # Warm-start mixsqp from the previous (m, s) pi -- it changes
       # slowly between IBSS iters, cutting inner SQP iterations
       # from ~20 (cold) to ~1-3.
@@ -779,13 +807,13 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
 #' `fit$fitted_g` into `model$G_prior[[m]][[s]]$fitted_g` and
 #' `fit$fitted_g$pi` into `model$pi_V[[m]][s, ]`. Mirrors
 #' `.opv_mixsqp`'s data shape and per-(m, s) loop; the per-row
-#' alpha weighting that mixsqp uses is dropped because ebnm
-#' takes no observation weights.
+#' alpha weighting is retained in the weighted normal-means objective.
 #'
 #' @keywords internal
 #' @noRd
 .opv_ebnm_point <- function(data, params, model, ser_stats,
-                            keep_idx, ebnm_fn, l = 1L) {
+                            keep_idx, ebnm_fn, l = 1L,
+                            zeta_keep = model$alpha[l, keep_idx]) {
   fix_g <- !isTRUE(params$estimate_prior_variance)
   for (m in seq_len(data$M)) {
     bhat_m <- ser_stats$betahat[[m]][keep_idx, , drop = FALSE]
@@ -793,31 +821,16 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
     G_m    <- model$G_prior[[m]]
     for (s in seq_along(G_m)) {
       idx <- G_m[[s]]$idx
-      # `mode = 0` locks the slab at zero (the SuSiE coefficient
-      # is centered there). Skip when `fix_g = TRUE`; ebnm uses
-      # `g_init$mean` and warns if both are passed.
-      args <- list(x      = as.vector(bhat_m[, idx, drop = FALSE]),
-                   s      = as.vector(shat_m[, idx, drop = FALSE]),
-                   g_init = G_m[[s]]$fitted_g,
-                   fix_g  = fix_g)
-      if (!fix_g) args$mode <- 0
-      fit <- do.call(ebnm_fn, args)
-      # Fix 2: floor on pi_null after ebnm. ebnm_point_normal has no
-      # prior_weights argument; enforce the minimum by post-processing.
-      nw <- params$ebnm_null_prior_weight
-      if (!fix_g && !is.null(nw) && is.finite(nw) && nw > 0 && nw < 1) {
-        fg <- fit$fitted_g
-        if (!is.null(fg$pi) && length(fg$pi) >= 2L && fg$pi[1L] < nw) {
-          slab_mass    <- sum(fg$pi[-1L])
-          fg$pi[1L]    <- nw
-          fg$pi[-1L]   <- if (slab_mass > 0)
-                            fg$pi[-1L] * (1 - nw) / slab_mass
-                          else
-                            rep((1 - nw) / (length(fg$pi) - 1L),
-                                length(fg$pi) - 1L)
-          fit$fitted_g <- fg
-        }
-      }
+      idx <- setdiff(idx, data$lowc_idx[[m]])
+      if (!length(idx)) next
+      fg <- if (fix_g) G_m[[s]]$fitted_g else
+        mf_fit_weighted_point_prior(
+          x = as.vector(bhat_m[, idx, drop=FALSE]),
+          s = as.vector(shat_m[, idx, drop=FALSE]),
+          weights = rep(zeta_keep, length(idx)),
+          g_init = G_m[[s]]$fitted_g,
+          null_floor = params$ebnm_null_prior_weight %||% 0)
+      fit <- list(fitted_g = fg)
       model$G_prior[[m]][[s]]$fitted_g <- fit$fitted_g
       model$pi_V[[l]][[m]][s, ]         <- fit$fitted_g$pi
       if (!is.null(model$fitted_g_per_effect))
@@ -860,80 +873,36 @@ update_derived_quantities.mf_individual <- function(data, params, model, ...) {
     for (l in seq_len(model$L)) {
       postF_m <- postF_m + model$alpha[l, ] * model$mu[[l]][[m]]
     }
-    model$fitted[[m]] <- data$X %*% postF_m
+    model$fitted[[m]] <- mf_design(data, m) %*% postF_m
   }
   model
 }
 
-#' Refresh per-effect `lbf[l]` / `KL[l]` against the iter-final pi_V
+#' Variational objective with synchronized per-effect priors and posteriors
 #'
-#' During an IBSS iteration, each effect's `model$lbf[l]` and
-#' `model$KL[l]` are computed at the moment effect l was updated --
-#' but mfsusieR's per-effect prior (`pi_V[m][s, ]`) is updated
-#' between effects via mixsqp inside the SER step (see
-#' `optimize_prior_variance.mf_individual`). When effect l+1 updates
-#' pi_V, the previously-recorded `lbf[l]` / `KL[l]` for l < l+1 are
-#' against a now-stale pi_V state. The reported per-iteration ELBO
-#' `Eloglik(state_t) - sum(model$KL)` is therefore a hybrid quantity:
-#' Eloglik against the iter-final state, `KL[l]` against
-#' state-when-l-was-updated. The hybrid is empirically close to the
-#' coherent variational free energy but is not strictly monotone.
-#'
-#' This refresh re-evaluates `lbf[l]` / `lbf_variable[l]` / `KL[l]`
-#' for each effect l using the iter-final pi_V (and the iter-final
-#' partial residual rebuilt from the frozen alpha / mu / mu2). The
-#' variational posterior `alpha[l]` is preserved via the
-#' `update_alpha = FALSE` flag on `loglik.mf_individual`. After the
-#' refresh, `Eloglik(data, model) - sum(model$KL)` is the coherent
-#' ELBO at iter end.
-#'
-#' Cost: ~5-10% per iter (an extra residual rebuild + SER stat
-#' recomputation per effect). Worth it to make the ELBO trajectory
-#' a defensible variational free energy rather than a hybrid.
-#'
-#' Reference: mvsusieR's `compute_multivariate_elbo_ss`
-#' (`mvsusieR/R/sufficient_stats_methods.R`) follows the same
-#' post-hoc-refresh pattern for the same reason.
-#'
+#' Stored KL(q_l || g_l) is invariant when other effects or residual
+#' variances change. Recomputing it from fresh marginal evidence while
+#' keeping q_l frozen would use an identity outside its domain.
 #' @keywords internal
 #' @noRd
-refresh_lbf_kl.mf_individual <- function(data, params, model) {
-  L <- nrow(model$alpha)
-  for (l in seq_len(L)) {
-    # Rebuild R_l = Y - sum_{l' != l} X * alpha_{l'} * mu_{l'} from the
-    # iter-final variational posterior.
-    model     <- compute_residuals.mf_individual(data, params, model, l)
-    ser_stats <- compute_ser_statistics.mf_individual(data, params, model, l)
-
-    # Refresh lbf[l] / lbf_variable[l] (and lbf_variable_outcome[l, , m]
-    # if attached) against the iter-final pi_V via the same loglik
-    # pipeline IBSS uses, but freeze alpha[l] -- we are evaluating the
-    # ELBO at the existing q_t, not advancing it.
-    model <- loglik.mf_individual(data, params, model, V = 1L,
-                                   ser_stats = ser_stats, l = l,
-                                   update_alpha = FALSE)
-
-    # Refresh KL[l] using the new lbf[l] and the new R_l.
-    model <- compute_kl.mf_individual(data, params, model, l)
-  }
-  model
-}
-
-#' Coherent variational free energy for the `mfsusie` model class
-#'
-#' Overrides susieR's `get_objective.default`. On the ELBO
-#' convergence path, refreshes per-effect `lbf[l]` / `KL[l]` against
-#' the iter-final pi_V (see `refresh_lbf_kl.mf_individual`) so the
-#' returned ELBO is a coherent variational free energy. On the PIP
-#' convergence path the ELBO is unused by `check_convergence`, so
-#' the refresh is wasted work and we short-circuit with `NA_real_`.
-#'
-#' @keywords internal
-#' @noRd
-get_objective.mfsusie <- function(data, params, model) {
+get_objective.mf_individual <- function(data, params, model) {
   if (identical(params$convergence_method, "pip")) return(NA_real_)
-  model <- refresh_lbf_kl.mf_individual(data, params, model)
-  Eloglik(data, model) - sum(model$KL, na.rm = TRUE)
+  # KL(q_l || g_l) is invariant to subsequent residual/sigma2 updates.
+  # Preserve the value computed when q_l and g_l were synchronized.
+  # The marginal-evidence identity is invalid for an arbitrary stale q_l.
+  if (identical(params$cross_iter_prior, FALSE) ||
+      isTRUE(params$small_sample_correction)) return(NA_real_)
+  value <- Eloglik.mf_individual(data, model) - sum(model$KL, na.rm = TRUE)
+  if (isTRUE(params$estimate_prior_variance) &&
+      inherits(model$G_prior[[1]], c("mixture_normal", "mixture_normal_per_scale"))) {
+    lambda <- params$mixture_null_weight %||% 0.05
+    if (lambda > 0) {
+      pi0 <- unlist(lapply(model$fitted_g_per_effect, function(effect)
+        lapply(effect, function(outcome) vapply(outcome, function(g) g$pi[1], numeric(1)))))
+      value <- value + lambda * sum(log(pi0))
+    }
+  }
+  value
 }
 
 #' Class-specific extra fields stripped by cleanup_model.default
@@ -983,8 +952,9 @@ Eloglik.mf_individual <- function(data, model, ...) {
     er2_t <- mf_get_ER2_per_position(data, model, m)
     s2_t  <- mf_sigma2_per_position(data, model, m)
     n_m <- length(data$na_idx[[m]])
-    out <- out + sum(-0.5 * n_m * log(2 * pi * s2_t) -
-                     0.5 * er2_t / s2_t)
+    keep <- setdiff(seq_along(er2_t), data$lowc_idx[[m]])
+    out <- out + sum((-0.5 * n_m * log(2 * pi * s2_t) -
+                     0.5 * er2_t / s2_t)[keep])
   }
   out
 }
@@ -1007,7 +977,7 @@ update_fitted_values.mf_individual <- function(data, params, model, l, ...) {
   alpha_l <- model$alpha[l, ]
   for (m in seq_len(M)) {
     b_lm  <- alpha_l * model$mu[[l]][[m]]
-    Xb_lm <- X %*% b_lm
+    Xb_lm <- mf_design(data, m) %*% b_lm
     model$fitted[[m]] <- model$fitted_without_l[[m]] + Xb_lm
   }
   model

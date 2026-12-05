@@ -16,7 +16,7 @@ mfsusie(
   cross_outcome_prior = NULL,
   prior_weights = NULL,
   residual_variance = NULL,
-  residual_variance_scope = c("per_outcome", "per_scale"),
+  residual_variance_scope = NULL,
   standardize = TRUE,
   intercept = TRUE,
   max_iter = 50,
@@ -42,9 +42,16 @@ mfsusie(
   alpha_thin_eps = 5e-05,
   model_init = NULL,
   small_sample_correction = FALSE,
+  cross_iter_prior = TRUE,
   max_inner_em_steps = 5L,
+  min_bins_per_ebnm_group = 1L,
+  ebnm_null_prior_weight = NULL,
+  cs_min_lead_pip = 0,
   attach_smoothing_inputs = TRUE,
-  save_mu_method = c("complete", "aggregated", "lead")
+  save_mu_method = c("complete", "aggregated", "lead"),
+  standardize_Y = TRUE,
+  mixture_weights = NULL,
+  residual_noise = c("per_coefficient", "constant", "per_scale")
 )
 }
 \arguments{
@@ -111,13 +118,16 @@ combiner is shipped, so most users leave this \code{NULL}.}
 variable-selection prior. Defaults to uniform \code{1/p}.}
 
 \item{residual_variance}{optional list of length \code{M}, initial
-residual variance per outcome. Defaults to the per-outcome
-sample variance.}
+residual variances. Each entry may be a positive scalar (broadcast
+within that outcome) or a vector matching the selected noise model.
+Coefficient noise initializes from the mean squared transformed response
+over observed samples. Set \code{estimate_residual_variance = FALSE} to hold
+these variances fixed.}
 
-\item{residual_variance_scope}{\code{"per_outcome"} (default) or
-\code{"per_scale"}. Controls the sigma2 update shape: a single
-scalar per outcome (default) or one scalar per wavelet scale
-per outcome.}
+\item{residual_variance_scope}{Compatibility alias for \code{residual_noise}:
+\code{"per_outcome"} corresponds to \code{"constant"}; \code{"per_scale"} and
+\code{"per_coefficient"} have the same names in both interfaces. Default NULL
+uses \code{residual_noise}. Supplying conflicting controls is an error.}
 
 \item{standardize}{logical, scale \code{X} columns to unit variance.}
 
@@ -150,14 +160,14 @@ collapsing \code{mfsusie()} to \code{susieR::susie()} for sanity
 checks.}
 
 \item{convergence_method}{one of \code{"pip"} (default) or
-\code{"elbo"}. \code{"pip"} stops when
-\code{max(abs(prev_alpha - alpha)) < tol}, with stall detection
-via \code{pip_stall_window}. \code{"elbo"} stops when the per-iter
-ELBO change is below \code{tol}.}
+\code{"elbo"}. Both require small changes in alpha, PIPs, conditional
+moments, residual variances and priors. The elbo mode additionally
+requires a small absolute change in the penalized objective.
+Periodic cycles are diagnosed without modifying the posterior and
+never count as convergence. The pip mode does not compute an ELBO.}
 
-\item{pip_stall_window}{integer, number of consecutive
-iterations without PIP improvement after which \code{"pip"}
-convergence declares done. Default \code{5}.}
+\item{pip_stall_window}{integer, maximum lag for short-cycle
+diagnostics. Default \code{5}. This does not permit early stopping on a cycle.}
 
 \item{estimate_residual_variance}{logical. When \code{TRUE}
 (default), update \code{sigma2} per IBSS iteration via
@@ -209,13 +219,14 @@ assays. Default \code{FALSE}.}
 \item{control_mixsqp}{optional named list of \code{mixsqp} control
 arguments forwarded to the per-(outcome, scale) M-step.}
 
-\item{mixture_null_weight}{numeric in \verb{[0, 1]} or \code{NULL},
+\item{mixture_null_weight}{non-negative numeric or \code{NULL},
 ratio of null-pseudo-weight to data weight in the mixsqp
 M-step. Regularizes the EB mixture prior toward null. \code{0}
-is unregularized MLE. Internally scaled by \code{M} so the
-null:data balance is invariant to outcome count; single-
-outcome fits are unchanged. \code{NULL} (default) resolves to
-\code{0.05} internally. Ignored on \verb{prior_variance_scope \\in \{"per_scale_normal", "per_scale_laplace"\}} (the spike
+is unregularized MLE. The penalized objective adds
+\code{mixture_null_weight * log(pi_0)} for each effect/outcome/prior
+group, without scaling by the number of outcomes. For fSuSiE,
+the corresponding setting is \code{nullweight = 1 + mixture_null_weight}.
+\code{NULL} resolves to \code{0.05}. Ignored on \verb{prior_variance_scope \\in \{"per_scale_normal", "per_scale_laplace"\}} (the spike
 weight \code{pi_0} is fit by ebnm); a non-\code{NULL} value passed
 on those paths emits a warning.}
 
@@ -246,19 +257,29 @@ correction acts on variable selection probabilities only;
 posterior moments given inclusion are unchanged. Default
 \code{FALSE}.}
 
+\item{cross_iter_prior}{logical. When \code{TRUE} (default), the fitted
+mixture weights \code{pi} for each effect \code{l} are stored after each
+SER step and reloaded as the starting point for the same effect
+in the next outer IBSS iteration (per-effect warm-start of the
+prior). When \code{FALSE}, each effect overwrites one shared working
+prior, which is inherited by the next effect. This legacy update
+is not a pooled empirical-Bayes M-step across effects and can cycle.
+It cannot be used with ELBO convergence. Use \code{TRUE} for the
+per-effect model described by the manuscript.}
+
 \item{max_inner_em_steps}{integer, number of M-step + alpha-update
 sweeps run inside the post-loglik prior hook per (effect,
-outer iter), to keep mixture pi and alpha in sync per effect per outer
-iter, an issue unique to the prior update methods in mixsqp based model. The
-\code{per_scale_normal} path already converges in few outer iters
-(each scale's ebnm prior is fit independently and decouples
-the pi-alpha drift), so the inner sweep adds little there
-but does no harm.}
+outer iter), in addition to the first M-step. Thus zero means
+one M-step per effect per sweep. All prior families refresh the
+posterior moments and KL after the last M-step.}
 
 \item{attach_smoothing_inputs}{logical. When \code{TRUE} (default),
 the fit carries \code{Y_grid} (post-remap position-space Y) and
 \code{X_eff} (per-effect alpha-weighted aggregate of X) so that
 \code{mf_post_smooth(fit)} runs without re-passing the data.
+Complete storage also retains the processed design X_smoothing
+for exact residual predictions. Compact storage instead retains
+per-effect training predictions, with O(n * L * sum(T_m)) storage.
 Set \code{FALSE} to drop these and call
 \code{mf_post_smooth(fit, X = X, Y = Y, ...)} instead; useful
 when sharing fits where the per-individual data should
@@ -278,7 +299,8 @@ per-variant lfsr toggle in plots.
 alpha-weighted 1 x T summary
 \verb{mu[[l]][[m]] = sum_j alpha[l, j] * mu_full[l, j, ]} (and
 the analogous second-moment summary). Storage shrinks by
-roughly factor \code{p}. The post-fit consumers \code{coef.mfsusie},
+roughly factor \code{p} for the moments, excluding cached training
+predictions when attach_smoothing_inputs is TRUE. The post-fit consumers \code{coef.mfsusie},
 \code{mf_post_smooth}, \code{summary}, \code{print}, and the alpha-aggregated
 plot views are numerically equivalent to \code{"complete"}. To
 keep \code{coef} lossless on the raw-X scale, the fit also
@@ -295,6 +317,27 @@ Both 1D modes (\code{"aggregated"}, \code{"lead"}) error on
 \code{predict.mfsusie(newx)}, the plot per-variant lfsr toggle,
 and \code{model_init}. Use \code{mf_thin()} to thin a complete fit
 after the fact while keeping the original for warm-starts.}
+
+\item{standardize_Y}{logical, scale each response-position column
+before the wavelet transform. Default TRUE preserves the historical
+behavior. For a scalar response in original units, use FALSE. For a
+functional response in original units, also set wavelet_standardize
+to FALSE. Centering is retained.}
+
+\item{mixture_weights}{optional probabilities for the components
+\code{c(0, prior_variance_grid)}; must sum to one. Applies to per_outcome
+and per_scale normal mixtures. Overrides null_prior_init. Set
+estimate_prior_variance to FALSE to hold this ash prior fixed.}
+
+\item{residual_noise}{\code{"per_coefficient"} (default), \code{"constant"}, or
+\code{"per_scale"}. Independently estimate a variance per wavelet coefficient,
+a variance per outcome, or a variance per wavelet scale within each outcome.
+Coefficient estimates use posterior expected squared residuals divided
+by the number of observed samples, with a floor of
+\code{sqrt(.Machine$double.eps)}. Correlations between transformed coefficients
+are not estimated. Masked coefficients retain their initial variances.
+A warm start inherits its original noise model when both noise controls
+are omitted; changing it requires a new fit.}
 }
 \value{
 A list of class \code{c("mfsusie", "susie")} carrying:
@@ -306,12 +349,12 @@ moment in the wavelet domain.}
 \item{\code{pi_V}}{\code{list[M]} of \verb{S_m x K} mixture-weight matrices.}
 \item{\code{G_prior}}{\code{list[M]} of \code{list[S_m]} ash-shaped prior
 records (mutated by the IBSS loop).}
-\item{\code{sigma2}}{\code{list[M]}. Element m is either a scalar
-(when \code{residual_variance_scope = "per_outcome"}, the
-default) or a length-\code{S_m} vector of per-scale residual
-variances (when \code{residual_variance_scope = "per_scale"}).
-The richer per-scale shape is mfsusieR-specific;
-downstream code reading \code{sigma2} should handle both.}
+\item{\code{sigma2}}{\code{list[M]}. By default, element m is a length-\code{T_basis[m]}
+vector of residual variances in packed wavelet order. Under
+\code{residual_noise = "constant"} it is a scalar, and under \code{"per_scale"}
+it is a length-\code{S_m} vector. Scalar outcomes have one variance in all modes.}
+\item{\code{residual_noise}, \code{residual_variance_scope}}{The selected noise model
+and its compatibility name.}
 \item{\code{elbo}}{numeric vector of ELBO values per iteration.}
 \item{\code{niter}, \code{converged}}{IBSS termination metadata.}
 \item{\code{pip}}{length-p posterior inclusion probabilities.}

@@ -55,7 +55,8 @@ create_mf_individual <- function(X,
                                  wavelet_magnitude_cutoff = 0,
                                  wavelet_standardize      = TRUE,
                                  wavelet_qnorm            = FALSE,
-                                 verbose                  = FALSE) {
+                                 verbose                  = FALSE,
+                                 standardize_Y            = TRUE) {
   # ---- Input validation --------------------------------------------------
   if (!is.matrix(X) || !is.numeric(X)) {
     stop("`X` must be a numeric matrix.")
@@ -80,6 +81,12 @@ create_mf_individual <- function(X,
         "`Y[[%d]]` has %d rows but `X` has %d rows; they must match.",
         m, nrow(Y[[m]]), n))
     }
+    # A functional response contributes complete curves. Exclude partial rows
+    # consistently from both preprocessing and all subsequent likelihoods.
+    observed <- complete.cases(Y[[m]])
+    if (sum(observed) < 2L)
+      stop(sprintf("Y[[%d]] needs at least two complete observed rows.", m))
+    Y[[m]][!observed, ] <- NA_real_
   }
 
   if (is.null(pos)) {
@@ -131,6 +138,7 @@ create_mf_individual <- function(X,
                   filter_number   = wavelet_basis_order,
                   family          = wavelet_family,
                   wavelet_standardize = wavelet_standardize,
+                  standardize_Y   = standardize_Y,
                   verbose         = verbose)
     D[[m]]             <- out$D
     scale_index[[m]]   <- out$scale_index
@@ -168,12 +176,20 @@ create_mf_individual <- function(X,
 
   # ---- Per-outcome complete-case indices ---------------------------------
   na_idx <- lapply(seq_len(M), function(m) which(complete.cases(Y[[m]])))
+  X_center_by_outcome <- lapply(seq_len(M), function(m) {
+    if (intercept && length(na_idx[[m]]) < n)
+      colMeans(X_processed[na_idx[[m]], , drop=FALSE]) else rep(0, p)
+  })
+  X_by_outcome <- lapply(X_center_by_outcome, function(offset) {
+    if (any(offset != 0)) sweep(X_processed, 2, offset, "-") else X_processed
+  })
   xtx_diag_list <- lapply(seq_len(M), function(m)
-    colSums(X_processed[na_idx[[m]], , drop = FALSE]^2))
+    colSums(X_by_outcome[[m]][na_idx[[m]], , drop = FALSE]^2))
 
   # ---- Assemble ----------------------------------------------------------
   obj <- list(
     X             = X_processed,
+    X_by_outcome  = X_by_outcome,
     Y             = Y_remapped,
     pos           = pos_grid,
     D             = D,
@@ -198,8 +214,16 @@ create_mf_individual <- function(X,
       wavelet_center = wavelet_center,
       wavelet_scale  = wavelet_scale,
       X_center      = X_center,
+      X_center_by_outcome = X_center_by_outcome,
       X_scale       = X_scale
     )
   )
   structure(obj, class = c("mf_individual", "individual"))
+}
+
+# Genotypes centered on the observed individuals for this outcome. The global
+# matrix is retained for LD/CS purity; it is not the regression design under
+# outcome-specific missingness.
+mf_design <- function(data, m) {
+  if (is.null(data$X_by_outcome)) data$X else data$X_by_outcome[[m]]
 }
