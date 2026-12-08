@@ -27,6 +27,7 @@ mfsusie(
   greedy_lbf_cutoff = 0.1,
   estimate_prior_variance = TRUE,
   convergence_method = c("pip", "elbo"),
+  convergence_state = c("alpha", "full"),
   pip_stall_window = 5L,
   estimate_residual_variance = TRUE,
   verbose = TRUE,
@@ -46,6 +47,8 @@ mfsusie(
   max_inner_em_steps = 5L,
   min_bins_per_ebnm_group = 1L,
   ebnm_null_prior_weight = NULL,
+  point_prior_update = c("ebnm", "weighted", "fixed_scale"),
+  null_floor_mode = c("clip", "constrained"),
   cs_min_lead_pip = 0,
   attach_smoothing_inputs = TRUE,
   save_mu_method = c("complete", "aggregated", "lead"),
@@ -160,11 +163,20 @@ collapsing \code{mfsusie()} to \code{susieR::susie()} for sanity
 checks.}
 
 \item{convergence_method}{one of \code{"pip"} (default) or
-\code{"elbo"}. Both require small changes in alpha, PIPs, conditional
-moments, residual variances and priors. The elbo mode additionally
-requires a small absolute change in the penalized objective.
+\code{"elbo"}. \code{"pip"} stops on the state selected by
+\code{convergence_state}; \code{"elbo"} additionally requires a small absolute
+change in the penalized objective and always uses the full state.
 Periodic cycles are diagnosed without modifying the posterior and
 never count as convergence. The pip mode does not compute an ELBO.}
+
+\item{convergence_state}{one of \code{"alpha"} (default) or \code{"full"}.
+\code{"alpha"} requires small changes in alpha, PIPs (susieR's pip rule)
+and the residual variances, and stores no SNP-level moments between
+sweeps. \code{"full"} additionally requires small relative changes in mu,
+mu2 and the raw prior parameters; it keeps a copy of every
+SNP-level moment (memory of order L x p x sum(T_m) per sweep) and can
+fail to stop when a slab with negligible mass has an unidentified
+scale or the prior optimiser returns slightly different optima.}
 
 \item{pip_stall_window}{integer, maximum lag for short-cycle
 diagnostics. Default \code{5}. This does not permit early stopping on a cycle.}
@@ -272,6 +284,34 @@ sweeps run inside the post-loglik prior hook per (effect,
 outer iter), in addition to the first M-step. Thus zero means
 one M-step per effect per sweep. All prior families refresh the
 posterior moments and KL after the last M-step.}
+
+\item{point_prior_update}{one of \code{"ebnm"} (default), \code{"weighted"} or
+\code{"fixed_scale"},
+for \code{per_scale_normal} / \code{per_scale_laplace} priors. \code{"ebnm"} fits the
+point prior of each (outcome, scale) by \code{ebnm} on the effect's
+marginal estimates of the alpha-thinned SNPs with equal weights.
+\code{"weighted"} maximizes the alpha-weighted normal-means likelihood
+(the exact M step of the per-effect objective); it is slower and,
+in 1,024-bin multi-outcome fits, prone to fitting the noise of the
+SNP an effect selects.
+\code{"fixed_scale"} holds each slab sd at its initial value (the prior
+fitted to the lead SNP's marginal effects before the IBSS loop) and
+updates only the slab mass by the exact alpha-weighted M step under
+the floor (\code{per_scale_normal} only). With the slab sd fixed, the floor
+cannot be offset by a wider slab, and the update is an M step of the
+variational objective, so ELBO stopping is allowed.
+Experimental: on full-size windows it needed 3-22 times the sweeps of
+\code{"ebnm"} and gave occasional extra false credible sets, so \code{"ebnm"}
+remains the default.}
+
+\item{null_floor_mode}{one of \code{"clip"} (default) or \code{"constrained"},
+how \code{ebnm_null_prior_weight} is applied. \code{"clip"} fits the point
+prior without the floor, then raises the null weight to the floor
+keeping the slab scale, so each coefficient's Bayes factor moves
+toward 1 (shrinkage of the unconstrained fit; not an M step of any
+objective). \code{"constrained"} re-optimizes the slab scale subject to the
+floor (with \code{point_prior_update = "ebnm"} this uses the package's own
+equal-weight optimizer instead of ebnm).}
 
 \item{attach_smoothing_inputs}{logical. When \code{TRUE} (default),
 the fit carries \code{Y_grid} (post-remap position-space Y) and
