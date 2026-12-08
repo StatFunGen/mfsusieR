@@ -69,6 +69,9 @@ test_that("convergence_method = 'pip' converges via PIP-difference rather than E
 })
 
 test_that("numerical stalls do not count as convergence below attainable tolerance", {
+  # Full state: tol = 1e-30 is unreachable because moments and priors keep
+  # floating-point-level changes. (Under the default alpha state alpha can
+  # reach an exact, bit-identical fixed point, which is genuine convergence.)
   # Force a stall by setting tol unreachably tight; pip_stall_window
   # = 2 should declare convergence at iter 2 + 2 = 4 even when the
   # PIP keeps wiggling below tol.
@@ -84,7 +87,7 @@ test_that("numerical stalls do not count as convergence below attainable toleran
   fit <- suppressWarnings(
     mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, X, Y, L = 3, max_iter = 200, tol = 1e-30,
             convergence_method = "pip", pip_stall_window = 2L,
-            verbose = FALSE)
+            convergence_state = "full", verbose = FALSE)
   )
   # The fit should converge via the stall path (PIP-difference
   # plateaus when the per-effect priors settle), not by hitting tol

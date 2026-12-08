@@ -15,8 +15,9 @@
   list(d=d,params=params,model=model,ser=ser)
 }
 
-test_that("posterior SNP weights determine the point-prior M step", {
+test_that("posterior SNP weights determine the weighted point-prior M step", {
   z <- .audit_case(); a <- b <- z$model
+  z$params$point_prior_update <- "weighted"
   a$alpha[1,] <- c(.97,.01,.01,.01)
   b$alpha[1,] <- c(.01,.97,.01,.01)
   aa <- optimize_prior_variance.mf_individual(z$d,z$params,a,z$ser,l=1)$model
@@ -136,8 +137,9 @@ test_that("objective dispatch preserves KL instead of reoptimizing frozen q", {
   expect_true(is.na(susieR:::get_objective(z$d,p,mo)))
 })
 
-test_that("cycles and stable alpha with moving moments are not convergence", {
+test_that("cycles and stable alpha with moving moments are not convergence (full state)", {
   z <- .audit_case(); mo <- z$model; mo$runtime <- list(prev_elbo=-Inf)
+  z$params$convergence_state <- "full"
   a <- mo; a$alpha[1,] <- c(.9,.1,0,0)
   b <- mo; b$alpha[1,] <- c(.1,.9,0,0)
   for (i in 1:3) {

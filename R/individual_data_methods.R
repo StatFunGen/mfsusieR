@@ -539,13 +539,11 @@ refresh_iter_cache.mf_individual <- function(data, model) {
 #'   `mf_em_m_step_per_scale()` on the alpha-weighted
 #'   `(|keep_idx| x |idx_s|)` rectangle of (Bhat, Shat); updates
 #'   `fitted_g$pi`.
-#' - `mixture_point_normal_per_scale`: ebnm via
-#'   `.opv_ebnm_point_normal()`. Calls `ebnm::ebnm_point_normal()`
-#'   on the unweighted `(|keep_idx| x |idx_s|)` rectangle of
-#'   (Bhat, Shat); updates `fitted_g`.
-#' - `mixture_point_laplace_per_scale`: ebnm via
-#'   `.opv_ebnm_point_laplace()`. Calls `ebnm::ebnm_point_laplace()`
-#'   on the same rectangle; updates `fitted_g`.
+#' - `mixture_point_normal_per_scale` / `mixture_point_laplace_per_scale`:
+#'   `.opv_ebnm_point()` with `ebnm::ebnm_point_normal()` /
+#'   `ebnm::ebnm_point_laplace()` on the `(|keep_idx| x |idx_s|)`
+#'   rectangle of (Bhat, Shat); see `point_prior_update` and
+#'   `null_floor_mode`; updates `fitted_g`.
 #'
 #' Each helper mutates `model$G_prior[[m]][[s]]$fitted_g` and
 #' `model$pi_V[[m]][s, ]`. The susieR-style scalar `V[l]` is held
@@ -806,8 +804,13 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
 #' `(|keep_idx| × |idx_s|)` (Bhat, Shat) rectangle. Writes
 #' `fit$fitted_g` into `model$G_prior[[m]][[s]]$fitted_g` and
 #' `fit$fitted_g$pi` into `model$pi_V[[m]][s, ]`. Mirrors
-#' `.opv_mixsqp`'s data shape and per-(m, s) loop; the per-row
-#' alpha weighting is retained in the weighted normal-means objective.
+#' `.opv_mixsqp`'s data shape and per-(m, s) loop.
+#' `point_prior_update = "ebnm"` (default): ebnm with equal weights over the
+#' alpha-thinned SNPs, then `null_floor_mode` ("clip": raise pi0 keeping the
+#' slab scale; "constrained": `mf_fit_weighted_point_prior` with equal weights
+#' and the floor as a constraint, no ebnm call). `"weighted"`:
+#' `mf_fit_weighted_point_prior` with alpha weights (exact M step). Neither
+#' "ebnm" nor "clip" is an M step of the per-effect objective.
 #'
 #' @keywords internal
 #' @noRd
@@ -823,13 +826,43 @@ post_loglik_prior_hook.mf_individual <- function(data, params, model, ser_stats,
       idx <- G_m[[s]]$idx
       idx <- setdiff(idx, data$lowc_idx[[m]])
       if (!length(idx)) next
+      null_floor <- params$ebnm_null_prior_weight %||% 0
+      floor_mode <- params$null_floor_mode %||% "clip"
+      x_ms <- as.vector(bhat_m[, idx, drop = FALSE])
+      s_ms <- as.vector(shat_m[, idx, drop = FALSE])
       fg <- if (fix_g) G_m[[s]]$fitted_g else
-        mf_fit_weighted_point_prior(
-          x = as.vector(bhat_m[, idx, drop=FALSE]),
-          s = as.vector(shat_m[, idx, drop=FALSE]),
-          weights = rep(zeta_keep, length(idx)),
-          g_init = G_m[[s]]$fitted_g,
-          null_floor = params$ebnm_null_prior_weight %||% 0)
+        if (identical(params$point_prior_update, "fixed_scale")) {
+          # Slab sd fixed at the initial (pre-IBSS) prior of this outcome and scale;
+          # exact alpha-weighted constrained M step for the slab mass only.
+          g0 <- params$prior$G_prior[[m]][[s]]$fitted_g %||% G_m[[s]]$fitted_g
+          mf_fit_point_prior_fixed_scale(x = x_ms, s = s_ms,
+                                         weights = rep(zeta_keep, length(idx)),
+                                         scale = mf_point_prior_parameters(g0)$scale,
+                                         null_floor = null_floor)
+        } else if (identical(params$point_prior_update %||% "ebnm", "ebnm")) {
+          if (identical(floor_mode, "clip")) {
+            # Equal weights over the alpha-thinned SNPs: ebnm's own problem,
+            # solved by its optimiser (upstream behaviour), then the floor
+            # raises pi0 keeping the slab scale.
+            g_prev <- G_m[[s]]$fitted_g
+            p_prev <- mf_point_prior_parameters(g_prev)
+            warm   <- p_prev$mass > 0 && p_prev$mass < 1 && p_prev$scale > 0
+            g_e <- ebnm_fn(x = x_ms, s = s_ms, g_init = if (warm) g_prev else NULL,
+                           fix_g = FALSE, mode = 0)$fitted_g
+            g_e <- mf_constrain_point_prior(g_e, null_floor)
+            if (mf_point_prior_parameters(g_e)$mass < 1e-8)
+              mf_point_prior(0, 0, inherits(g_e, "laplacemix")) else g_e
+          } else {
+            mf_fit_weighted_point_prior(x = x_ms, s = s_ms, weights = rep(1, length(x_ms)),
+                                        g_init = G_m[[s]]$fitted_g, null_floor = null_floor,
+                                        floor_mode = floor_mode)
+          }
+        } else {
+          mf_fit_weighted_point_prior(x = x_ms, s = s_ms,
+                                      weights = rep(zeta_keep, length(idx)),
+                                      g_init = G_m[[s]]$fitted_g, null_floor = null_floor,
+                                      floor_mode = floor_mode)
+        }
       fit <- list(fitted_g = fg)
       model$G_prior[[m]][[s]]$fitted_g <- fit$fitted_g
       model$pi_V[[l]][[m]][s, ]         <- fit$fitted_g$pi

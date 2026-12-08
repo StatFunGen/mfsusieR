@@ -29,8 +29,11 @@ test_that("warm-started fit from a converged fit hits the convergence floor", {
   # converged cold fit hits that floor; the cold fit takes
   # strictly more iterations.
   sim <- build_warm_sim()
+  # Full-state convergence so the cold fit needs more than the 2-sweep floor;
+  # under the default alpha state this fixture's alpha is exactly stable after
+  # sweep 2 (same PIPs and CS as the full-state fit), leaving nothing to save.
   fit_cold <- fsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, max_iter = 100, sim$Y, sim$X, L = 5,
-                     verbose = FALSE)
+                     convergence_state = "full", verbose = FALSE)
   expect_true(fit_cold$converged)
   # Cold-fit floor: at least 3 iters (PIP-difference convergence is
   # the default and on this fixture takes 3 iters; the prior ELBO-
@@ -38,7 +41,7 @@ test_that("warm-started fit from a converged fit hits the convergence floor", {
   expect_gte(fit_cold$niter, 3L)
 
   fit_warm <- fsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, max_iter = 100, sim$Y, sim$X, L = 5,
-                     model_init = fit_cold,
+                     model_init = fit_cold, convergence_state = "full",
                      verbose = FALSE)
   expect_true(fit_warm$converged)
   expect_equal(fit_warm$niter, 2L)
@@ -65,8 +68,9 @@ test_that("warm-started fit reaches the same posterior as a cold fit", {
 
 test_that("capping max_iter then resuming via model_init reaches convergence", {
   sim <- build_warm_sim()
+  # Full state: the cold fit needs more than 2 sweeps (see test 1).
   fit_partial <- fsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, sim$Y, sim$X, L = 5,
-                        max_iter = 2,
+                        max_iter = 2, convergence_state = "full",
                         verbose = FALSE)
   expect_false(isTRUE(fit_partial$converged))
 

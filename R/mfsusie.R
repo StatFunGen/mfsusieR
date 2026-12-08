@@ -126,11 +126,45 @@
 #'   collapsing `mfsusie()` to `susieR::susie()` for sanity
 #'   checks.
 #' @param convergence_method one of `"pip"` (default) or
-#'   `"elbo"`. Both require small changes in alpha, PIPs, conditional
-#'   moments, residual variances and priors. The elbo mode additionally
-#'   requires a small absolute change in the penalized objective.
+#'   `"elbo"`. `"pip"` stops on the state selected by
+#'   `convergence_state`; `"elbo"` additionally requires a small absolute
+#'   change in the penalized objective and always uses the full state.
 #'   Periodic cycles are diagnosed without modifying the posterior and
 #'   never count as convergence. The pip mode does not compute an ELBO.
+#' @param convergence_state one of `"alpha"` (default) or `"full"`.
+#'   `"alpha"` requires small changes in alpha and PIPs (susieR's pip
+#'   rule) and stores no SNP-level moments between sweeps. `"full"`
+#'   additionally requires small relative changes in mu, mu2, residual
+#'   variances and the raw prior parameters; it keeps a copy of every
+#'   SNP-level moment (memory of order L x p x sum(T_m) per sweep) and can
+#'   fail to stop when a slab with negligible mass has an unidentified
+#'   scale or the prior optimiser returns slightly different optima.
+#' @param point_prior_update one of `"ebnm"` (default), `"weighted"` or
+#'   `"fixed_scale"`,
+#'   for `per_scale_normal` / `per_scale_laplace` priors. `"ebnm"` fits the
+#'   point prior of each (outcome, scale) by `ebnm` on the effect's
+#'   marginal estimates of the alpha-thinned SNPs with equal weights.
+#'   `"weighted"` maximizes the alpha-weighted normal-means likelihood
+#'   (the exact M step of the per-effect objective); it is slower and,
+#'   in 1,024-bin multi-outcome fits, prone to fitting the noise of the
+#'   SNP an effect selects.
+#'   `"fixed_scale"` holds each slab sd at its initial value (the prior
+#'   fitted to the lead SNP's marginal effects before the IBSS loop) and
+#'   updates only the slab mass by the exact alpha-weighted M step under
+#'   the floor (`per_scale_normal` only). With the slab sd fixed, the floor
+#'   cannot be offset by a wider slab, and the update is an M step of the
+#'   variational objective, so ELBO stopping is allowed.
+#'   Experimental: on full-size windows it needed 3-22 times the sweeps of
+#'   `"ebnm"` and gave occasional extra false credible sets, so `"ebnm"`
+#'   remains the default.
+#' @param null_floor_mode one of `"clip"` (default) or `"constrained"`,
+#'   how `ebnm_null_prior_weight` is applied. `"clip"` fits the point
+#'   prior without the floor, then raises the null weight to the floor
+#'   keeping the slab scale, so each coefficient's Bayes factor moves
+#'   toward 1 (shrinkage of the unconstrained fit; not an M step of any
+#'   objective). `"constrained"` re-optimizes the slab scale subject to the
+#'   floor (with `point_prior_update = "ebnm"` this uses the package's own
+#'   equal-weight optimizer instead of ebnm).
 #' @param pip_stall_window integer, maximum lag for short-cycle
 #'   diagnostics. Default `5`. This does not permit early stopping on a cycle.
 #' @param estimate_residual_variance logical. When `TRUE`
@@ -327,6 +361,7 @@ mfsusie <- function(X, Y,
                     greedy_lbf_cutoff          = 0.1,
                     estimate_prior_variance   = TRUE,
                     convergence_method        = c("pip", "elbo"),
+                    convergence_state         = c("alpha", "full"),
                     pip_stall_window          = 5L,
                     estimate_residual_variance = TRUE,
                     verbose                   = TRUE,
@@ -346,6 +381,8 @@ mfsusie <- function(X, Y,
                     max_inner_em_steps            = 5L,
                     min_bins_per_ebnm_group   = 1L,
                     ebnm_null_prior_weight    = NULL,
+                    point_prior_update        = c("ebnm", "weighted", "fixed_scale"),
+                    null_floor_mode           = c("clip", "constrained"),
                     cs_min_lead_pip           = 0,
                     attach_smoothing_inputs   = TRUE,
                     save_mu_method            = c("complete",
@@ -388,6 +425,28 @@ mfsusie <- function(X, Y,
       prior_variance_scope), style = "hint")
   }
   convergence_method      <- match.arg(convergence_method)
+  convergence_state       <- match.arg(convergence_state)
+  if (convergence_method == "elbo") convergence_state <- "full"
+  point_prior_update      <- match.arg(point_prior_update)
+  null_floor_mode         <- match.arg(null_floor_mode)
+  # The ELBO is monotone only under an exact (constrained) M step. The ebnm
+  # update (equal SNP weights) and the clip floor are not M steps of the
+  # per-effect objective, so ELBO-based stopping is not meaningful with them.
+  # With estimate_prior_variance = FALSE the prior is never updated, so the
+  # update rule is irrelevant and the guard does not apply.
+  if (convergence_method == "elbo" && isTRUE(estimate_prior_variance) &&
+      prior_variance_scope %in% c("per_scale_normal", "per_scale_laplace") &&
+      point_prior_update != "fixed_scale" &&
+      (point_prior_update != "weighted" ||
+       (!is.null(ebnm_null_prior_weight) && ebnm_null_prior_weight > 0 &&
+        null_floor_mode != "constrained")))
+    stop("convergence_method = 'elbo' with a point prior requires ",
+         "point_prior_update = 'fixed_scale', or 'weighted' with ",
+         "null_floor_mode = 'constrained' when ebnm_null_prior_weight is set ",
+         "(the default updates are not M steps of the variational objective). ",
+         "Use convergence_method = 'pip'.")
+  if (point_prior_update == "fixed_scale" && prior_variance_scope == "per_scale_laplace")
+    stop("point_prior_update = 'fixed_scale' supports per_scale_normal only.")
   if (!is.null(mixture_null_weight) &&
       (!is.numeric(mixture_null_weight) || length(mixture_null_weight) != 1L ||
        !is.finite(mixture_null_weight) || mixture_null_weight < 0))
@@ -481,6 +540,9 @@ mfsusie <- function(X, Y,
     estimate_prior_variance    = isTRUE(estimate_prior_variance),
     estimate_prior_method      = "EM",  # placeholder; placement is via post_loglik_prior_hook.mf_individual
     convergence_method         = convergence_method,
+    convergence_state          = convergence_state,
+    point_prior_update         = point_prior_update,
+    null_floor_mode            = null_floor_mode,
     pip_stall_window           = pip_stall_window,
     check_null_threshold       = 0,
     prior_tol                  = 1e-9,

@@ -76,7 +76,8 @@ test_that('masked coefficients retain positive noise and small variances affect 
   z$data$lowc_idx[[1]] <- 1:2
   updated <- mfsusieR:::update_variance_components.mf_individual(z$data,z$params,z$model)
   expect_equal(updated$sigma2[[1]][1:2],z$model$sigma2[[1]][1:2])
-  current <- mfsusieR:::mf_convergence_state(updated)
+  # the per-coefficient sigma2 check is part of the full convergence state
+  current <- mfsusieR:::mf_convergence_state(updated, list(convergence_state = 'full'))
   previous <- current
   previous$sigma2[[1]][1] <- 1e-6
   current$sigma2[[1]][1] <- 2e-6
@@ -87,8 +88,10 @@ test_that('default, fixed, and resumed public coefficient-noise fits work', {
   set.seed(19)
   X <- matrix(rnorm(60*6),60)
   Y <- list(matrix(rnorm(60*16),60)+X[,1])
+  # resumed == fresh sigma2 at 1e-6 needs a fixed point of the full state (sigma2 included);
+  # the default alpha/PIP rule can stop while sigma2 still moves by ~1e-7.
   args <- list(X=X,Y=Y,L=1,L_greedy=NULL,verbose=FALSE,max_iter=100,tol=1e-7,
-               standardize_Y=FALSE,wavelet_standardize=FALSE)
+               standardize_Y=FALSE,wavelet_standardize=FALSE,convergence_state='full')
   fit <- do.call(mfsusie,args)
   expect_identical(fit$residual_noise,'per_coefficient')
   expect_length(fit$sigma2[[1]],16)

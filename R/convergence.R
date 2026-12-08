@@ -1,8 +1,20 @@
 # A periodic orbit is not a converged variational fit. In particular, averaging
 # only alpha invalidates mu/mu2, fitted values and the learned effect priors.
-# Require a fixed point of the full state; retain short-cycle diagnostics
-# without mutating the posterior or declaring convergence.
-mf_convergence_state <- function(model) {
+# Short cycles are diagnosed without mutating the posterior and never count as
+# convergence.
+#
+# convergence_state = "alpha" (default): alpha and PIPs (susieR's pip rule).
+# No SNP-level moments are stored between sweeps.
+# convergence_state = "full": also mu, mu2, residual variances, V and the raw
+# prior parameters (relative change). This keeps a full copy of mu and mu2
+# (L x p x sum(T_m) doubles each) per sweep, and it cannot stop when a slab of
+# negligible mass has an unidentified scale or when the prior optimiser returns
+# slightly different optima from sweep to sweep (observed on 1,024-bin fits:
+# alpha change 7e-6 while raw prior parameters moved 2e-3 every sweep).
+mf_convergence_state <- function(model, params) {
+  if (!identical(params$convergence_method, "elbo") &&
+      identical(params$convergence_state %||% "alpha", "alpha"))
+    return(list(alpha = model$alpha))
   model[c("alpha", "mu", "mu2", "sigma2", "V", "pi_V", "fitted_g_per_effect", "G_prior",
           "residual_variance_scope")]
 }
@@ -16,6 +28,8 @@ mf_state_change <- function(current, previous) {
     unlist(c(s[c("mu", "mu2", "sigma2", "V", "pi_V")], list(priors)), use.names=FALSE)
   }
   a <- numeric_state(current); b <- numeric_state(previous)
+  # convergence_state = "alpha" keeps only alpha: nothing else to compare.
+  if (is.null(a) && is.null(b)) return(alpha_change)
   if (length(a) != length(b) || any(!is.finite(a)) || any(!is.finite(b))) return(Inf)
   change <- max(alpha_change, abs(a-b) / (1 + pmax(abs(a),abs(b))))
   if (identical(current$residual_variance_scope, "per_coefficient")) {
@@ -28,7 +42,7 @@ mf_state_change <- function(current, previous) {
 }
 
 check_convergence.mf_individual <- function(data, params, model, elbo, iter) {
-  state <- mf_convergence_state(model)
+  state <- mf_convergence_state(model, params)
   history <- model$runtime$mf_state_history %||% list()
   previous <- model$runtime$mf_previous_state
   change <- mf_state_change(state, previous)
