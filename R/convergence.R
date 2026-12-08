@@ -3,8 +3,8 @@
 # Short cycles are diagnosed without mutating the posterior and never count as
 # convergence.
 #
-# convergence_state = "alpha" (default): alpha and PIPs (susieR's pip rule).
-# No SNP-level moments are stored between sweeps.
+# convergence_state = "alpha" (default): alpha, PIPs (susieR's pip rule) and the
+# residual variances. No SNP-level moments are stored between sweeps.
 # convergence_state = "full": also mu, mu2, residual variances, V and the raw
 # prior parameters (relative change). This keeps a full copy of mu and mu2
 # (L x p x sum(T_m) doubles each) per sweep, and it cannot stop when a slab of
@@ -14,7 +14,10 @@
 mf_convergence_state <- function(model, params) {
   if (!identical(params$convergence_method, "elbo") &&
       identical(params$convergence_state %||% "alpha", "alpha"))
-    return(list(alpha = model$alpha))
+    # sigma2 is identifiable and small (M x T numbers at most); with per-coefficient
+    # residual noise it keeps moving after alpha has saturated and changes the
+    # Bayes factors, so it is part of the default state.
+    return(list(alpha = model$alpha, sigma2 = model$sigma2))
   model[c("alpha", "mu", "mu2", "sigma2", "V", "pi_V", "fitted_g_per_effect", "G_prior",
           "residual_variance_scope")]
 }

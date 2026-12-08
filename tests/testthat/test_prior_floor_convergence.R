@@ -177,3 +177,16 @@ test_that("fixed_scale fits recover the signal and give a non-decreasing ELBO", 
   mass <- unlist(lapply(f$fitted_g_per_effect, function(e) lapply(e, function(o) vapply(o, function(g) g$pi[2], 1))))
   expect_true(all(mass <= .01 + 1e-12))
 })
+
+test_that("default convergence state includes the residual variances", {
+  z <- .pf_case(); mo <- z$model; mo$runtime <- list(prev_elbo = -Inf)
+  a <- mo; a$alpha[1, ] <- c(.9, .1, 0, 0)
+  mo <- check_convergence.mf_individual(z$d, z$params, a, rep(NA, 3), 1)
+  b <- a; b$runtime <- mo$runtime
+  b$sigma2[[1]] <- b$sigma2[[1]] * 1.01            # alpha fixed, residual variance moved by 1%
+  mo <- check_convergence.mf_individual(z$d, z$params, b, rep(NA, 4), 2)
+  expect_false(mo$converged)
+  c2 <- b; c2$runtime <- mo$runtime               # nothing moves: converged
+  mo <- check_convergence.mf_individual(z$d, z$params, c2, rep(NA, 5), 3)
+  expect_true(mo$converged)
+})

@@ -132,10 +132,10 @@
 #'   Periodic cycles are diagnosed without modifying the posterior and
 #'   never count as convergence. The pip mode does not compute an ELBO.
 #' @param convergence_state one of `"alpha"` (default) or `"full"`.
-#'   `"alpha"` requires small changes in alpha and PIPs (susieR's pip
-#'   rule) and stores no SNP-level moments between sweeps. `"full"`
-#'   additionally requires small relative changes in mu, mu2, residual
-#'   variances and the raw prior parameters; it keeps a copy of every
+#'   `"alpha"` requires small changes in alpha, PIPs (susieR's pip rule)
+#'   and the residual variances, and stores no SNP-level moments between
+#'   sweeps. `"full"` additionally requires small relative changes in mu,
+#'   mu2 and the raw prior parameters; it keeps a copy of every
 #'   SNP-level moment (memory of order L x p x sum(T_m) per sweep) and can
 #'   fail to stop when a slab with negligible mass has an unidentified
 #'   scale or the prior optimiser returns slightly different optima.
