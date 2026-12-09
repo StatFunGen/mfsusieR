@@ -167,3 +167,21 @@ for the floor.
    - benchmark on the E14 grid (200 SNPs, 5 scenarios x 10 windows, floor 0.99) running.
 5. **Open:** the slab sd no longer adapts per effect, which may cost power for effects whose size differs from the lead
    SNP's.
+
+## D9. Combined with PR #22; residual noise default is "constant"
+
+PR #22 (83dba32) adds `residual_noise = "per_coefficient"` as the default. This change is applied on top of PR #22
+(branch `combined/pr21-pr22-fix`) and keeps that noise model as an option. The default is `"constant"`, one residual
+variance per outcome.
+
+1. **Convergence state.** Under `"per_coefficient"` the residual variances keep moving after alpha settles, so the
+   alpha convergence state also compares `sigma2` (9ef5fca). Without it, ELBO and PIP stopping disagreed by about 20%
+   in lbf on the test fixture.
+2. **Evidence for "constant"** (E13, 500 SNPs, floor 0.99; interim, 2026-12-08 20:20):
+   - `"per_coefficient"` with this fix, on 121 paired fits: 9 false high-purity CS vs 5 with one variance per outcome
+     (more in 4 fits, fewer in 0); 1 more / 2 fewer true effects detected.
+   - `"constant"` (1108530), on 67 paired fits: identical to the fix on PR #21 in every fit (false CS, detected
+     effects, sweeps).
+   - PR #22 as submitted: 1,292 false CS on the same 121 fits.
+3. **Status:** full 150-fit runs and 11 full-size windows for 1108530 are in progress. Final numbers:
+   `inst/notes/pr21-fdr-memory-runtime.md`.
