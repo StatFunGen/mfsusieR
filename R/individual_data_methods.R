@@ -450,8 +450,8 @@ mf_get_ER2_per_position <- function(data, model, m) {
 #' Computes `sigma2_m` per outcome using
 #' `mf_get_ER2_per_position`, then aggregates to the shape selected
 #' by `params$residual_variance_scope`:
-#' - `"per_outcome"` (shared per outcome): `sigma2_m = sum_t ER2_m[t] / (n * T_pad[m])`
-#' - `"per_coefficient"` (public default): `sigma2_{m,t} = ER2_m[t] / n`
+#' - `"per_outcome"` (public default, `residual_noise = "constant"`): `sigma2_m = sum_t ER2_m[t] / (n * T_pad[m])`
+#' - `"per_coefficient"`: `sigma2_{m,t} = ER2_m[t] / n`
 #' - `"per_scale"`: per scale `s`,
 #'   `sigma2_{m,s} = sum_{t in idx_s} ER2_m[t] / (n * |idx_s|)`
 #'

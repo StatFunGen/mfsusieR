@@ -54,7 +54,7 @@ mfsusie(
   save_mu_method = c("complete", "aggregated", "lead"),
   standardize_Y = TRUE,
   mixture_weights = NULL,
-  residual_noise = c("per_coefficient", "constant", "per_scale")
+  residual_noise = c("constant", "per_coefficient", "per_scale")
 )
 }
 \arguments{
@@ -369,9 +369,12 @@ to FALSE. Centering is retained.}
 and per_scale normal mixtures. Overrides null_prior_init. Set
 estimate_prior_variance to FALSE to hold this ash prior fixed.}
 
-\item{residual_noise}{\code{"per_coefficient"} (default), \code{"constant"}, or
-\code{"per_scale"}. Independently estimate a variance per wavelet coefficient,
-a variance per outcome, or a variance per wavelet scale within each outcome.
+\item{residual_noise}{\code{"constant"} (default), \code{"per_coefficient"}, or
+\code{"per_scale"}. Estimate one variance per outcome, an independent variance
+per wavelet coefficient, or a variance per wavelet scale within each
+outcome. \code{"constant"} is the default because, in permutation and
+simulation checks with the point-normal prior, \code{"per_coefficient"} gave
+no power gain and slightly more false credible sets.
 Coefficient estimates use posterior expected squared residuals divided
 by the number of observed samples, with a floor of
 \code{sqrt(.Machine$double.eps)}. Correlations between transformed coefficients
@@ -389,10 +392,10 @@ moment in the wavelet domain.}
 \item{\code{pi_V}}{\code{list[M]} of \verb{S_m x K} mixture-weight matrices.}
 \item{\code{G_prior}}{\code{list[M]} of \code{list[S_m]} ash-shaped prior
 records (mutated by the IBSS loop).}
-\item{\code{sigma2}}{\code{list[M]}. By default, element m is a length-\code{T_basis[m]}
-vector of residual variances in packed wavelet order. Under
-\code{residual_noise = "constant"} it is a scalar, and under \code{"per_scale"}
-it is a length-\code{S_m} vector. Scalar outcomes have one variance in all modes.}
+\item{\code{sigma2}}{\code{list[M]}. By default (\code{residual_noise = "constant"}),
+element m is a scalar. Under \code{"per_coefficient"} it is a
+length-\code{T_basis[m]} vector in packed wavelet order, and under
+\code{"per_scale"} a length-\code{S_m} vector. Scalar outcomes have one variance in all modes.}
 \item{\code{residual_noise}, \code{residual_variance_scope}}{The selected noise model
 and its compatibility name.}
 \item{\code{elbo}}{numeric vector of ELBO values per iteration.}

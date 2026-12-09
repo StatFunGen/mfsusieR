@@ -82,9 +82,12 @@
 #'   Coefficient noise initializes from the mean squared transformed response
 #'   over observed samples. Set `estimate_residual_variance = FALSE` to hold
 #'   these variances fixed.
-#' @param residual_noise `"per_coefficient"` (default), `"constant"`, or
-#'   `"per_scale"`. Independently estimate a variance per wavelet coefficient,
-#'   a variance per outcome, or a variance per wavelet scale within each outcome.
+#' @param residual_noise `"constant"` (default), `"per_coefficient"`, or
+#'   `"per_scale"`. Estimate one variance per outcome, an independent variance
+#'   per wavelet coefficient, or a variance per wavelet scale within each
+#'   outcome. `"constant"` is the default because, in permutation and
+#'   simulation checks with the point-normal prior, `"per_coefficient"` gave
+#'   no power gain and slightly more false credible sets.
 #'   Coefficient estimates use posterior expected squared residuals divided
 #'   by the number of observed samples, with a floor of
 #'   `sqrt(.Machine$double.eps)`. Correlations between transformed coefficients
@@ -310,10 +313,10 @@
 #'   \item{`pi_V`}{`list[M]` of `S_m x K` mixture-weight matrices.}
 #'   \item{`G_prior`}{`list[M]` of `list[S_m]` ash-shaped prior
 #'     records (mutated by the IBSS loop).}
-#'   \item{`sigma2`}{`list[M]`. By default, element m is a length-`T_basis[m]`
-#'     vector of residual variances in packed wavelet order. Under
-#'     `residual_noise = "constant"` it is a scalar, and under `"per_scale"`
-#'     it is a length-`S_m` vector. Scalar outcomes have one variance in all modes.}
+#'   \item{`sigma2`}{`list[M]`. By default (`residual_noise = "constant"`),
+#'     element m is a scalar. Under `"per_coefficient"` it is a
+#'     length-`T_basis[m]` vector in packed wavelet order, and under
+#'     `"per_scale"` a length-`S_m` vector. Scalar outcomes have one variance in all modes.}
 #'   \item{`residual_noise`, `residual_variance_scope`}{The selected noise model
 #'     and its compatibility name.}
 #'   \item{`elbo`}{numeric vector of ELBO values per iteration.}
@@ -390,7 +393,7 @@ mfsusie <- function(X, Y,
                                                   "lead"),
                     standardize_Y             = TRUE,
                     mixture_weights           = NULL,
-                    residual_noise            = c("per_coefficient", "constant", "per_scale")) {
+                    residual_noise            = c("constant", "per_coefficient", "per_scale")) {
   if (!is.logical(small_sample_correction) ||
       length(small_sample_correction) != 1L ||
       is.na(small_sample_correction)) {

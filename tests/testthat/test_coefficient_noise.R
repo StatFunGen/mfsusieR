@@ -56,7 +56,7 @@ test_that('coefficient noise M step includes posterior uncertainty and observed 
 test_that('noise shapes, aliases, and warm-start model choices are validated', {
   z <- coefficient_noise_fixture()
   f <- mfsusieR:::mf_residual_noise_controls
-  expect_identical(f(NULL,NULL)$noise,'per_coefficient')
+  expect_identical(f(NULL,NULL)$noise,'constant')
   expect_identical(f(NULL,'per_outcome')$noise,'constant')
   expect_identical(f('per_scale',NULL)$scope,'per_scale')
   expect_error(f('constant','per_coefficient'),'different noise')
@@ -92,6 +92,10 @@ test_that('default, fixed, and resumed public coefficient-noise fits work', {
   # the default alpha/PIP rule can stop while sigma2 still moves by ~1e-7.
   args <- list(X=X,Y=Y,L=1,L_greedy=NULL,verbose=FALSE,max_iter=100,tol=1e-7,
                standardize_Y=FALSE,wavelet_standardize=FALSE,convergence_state='full')
+  default <- do.call(mfsusie,args)
+  expect_identical(default$residual_noise,'constant')
+  expect_length(default$sigma2[[1]],1)
+  args$residual_noise <- 'per_coefficient'
   fit <- do.call(mfsusie,args)
   expect_identical(fit$residual_noise,'per_coefficient')
   expect_length(fit$sigma2[[1]],16)
@@ -110,6 +114,7 @@ test_that('default, fixed, and resumed public coefficient-noise fits work', {
   resumed <- do.call(mfsusie,c(args,list(model_init=partial)))
   expect_equal(resumed$sigma2,fit$sigma2,tolerance=1e-6)
   expect_equal(resumed$alpha,fit$alpha,tolerance=1e-6)
+  args$residual_noise <- NULL
   expect_error(do.call(mfsusie,c(args,list(model_init=partial,residual_noise='constant'))),
                'must match model_init')
   constant <- do.call(mfsusie,c(args,list(residual_noise='constant')))

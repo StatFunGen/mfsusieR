@@ -57,6 +57,7 @@ MWE_CTRL <- list(convtol.sqp = 1e-8, numiter.em = 20L, tol.svd = 1e-10, verbose 
     mixture_null_weight  = 0.12,
     control_mixsqp       = MWE_CTRL,
     L_greedy             = NULL,
+    residual_noise       = "per_coefficient",   # mvf estimates one variance per coefficient
     tol = 1e-4, max_iter = 30L, verbose = FALSE
   )
   fit_mf <- mf_post_smooth(fit_mf, method = "HMM")

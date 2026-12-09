@@ -15,7 +15,7 @@ mf_residual_noise_controls <- function(noise, scope, model_init = NULL) {
       stored <- if (all(lengths(model_init$sigma2) == 1L)) "per_outcome" else "per_scale"
     }
   }
-  if (is.null(noise) && is.null(scope)) scope <- stored %||% "per_coefficient"
+  if (is.null(noise) && is.null(scope)) scope <- stored %||% "per_outcome"
   if (is.null(scope)) scope <- scope_for_noise[[noise]]
   if (!is.null(stored) && scope != stored)
     stop("The residual noise model must match model_init; start a new fit to change it")

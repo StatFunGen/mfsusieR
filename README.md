@@ -56,16 +56,19 @@ be sufficient.
 
 ## Quick start
 
-Residual noise now defaults to `residual_noise = "per_coefficient"`: each
-wavelet coefficient within each outcome has an independent residual variance.
+Residual noise defaults to `residual_noise = "constant"`, one variance per
+outcome. `residual_noise = "per_coefficient"` gives each wavelet coefficient
+within each outcome an independent residual variance.
 The update divides posterior expected residual sums of squares by the number
 of observed samples for that outcome, as in the coefficient-noise model in
 `fsusieR` and `mvf.susie.alpha`. It includes posterior uncertainty and uses a
 positive variance floor; correlations induced by interpolation remain ignored.
 
-`fit$sigma2[[m]]` is consequently a vector in packed wavelet order. Scalar
-outcomes have one entry. Use `residual_noise = "constant"` for one variance per
-outcome or `residual_noise = "per_scale"` to pool within wavelet scales.
+Under `"per_coefficient"`, `fit$sigma2[[m]]` is a vector in packed wavelet
+order; scalar outcomes have one entry. Use `residual_noise = "per_scale"` to
+pool within wavelet scales. `"constant"` stays the default because, with the
+point-normal prior on permuted and simulated windows, `"per_coefficient"` gave
+no power gain and slightly more false credible sets.
 The existing `residual_variance_scope = "per_outcome"` and `"per_scale"`
 settings remain supported. Conflicting settings are rejected. Warm starts
 inherit their original noise model.
