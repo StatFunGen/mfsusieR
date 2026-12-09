@@ -77,13 +77,37 @@
 #' @param prior_weights optional length-p numeric vector, the
 #'   variable-selection prior. Defaults to uniform `1/p`.
 #' @param residual_variance optional list of length `M`, initial
-#'   residual variance per outcome. Defaults to the per-outcome
-#'   sample variance.
-#' @param residual_variance_scope `"per_outcome"` (default) or
-#'   `"per_scale"`. Controls the sigma2 update shape: a single
-#'   scalar per outcome (default) or one scalar per wavelet scale
-#'   per outcome.
+#'   residual variances. Each entry may be a positive scalar (broadcast
+#'   within that outcome) or a vector matching the selected noise model.
+#'   Coefficient noise initializes from the mean squared transformed response
+#'   over observed samples. Set `estimate_residual_variance = FALSE` to hold
+#'   these variances fixed.
+#' @param residual_noise `"constant"` (default), `"per_coefficient"`, or
+#'   `"per_scale"`. Estimate one variance per outcome, an independent variance
+#'   per wavelet coefficient, or a variance per wavelet scale within each
+#'   outcome. `"constant"` is the default because, in permutation and
+#'   simulation checks with the point-normal prior, `"per_coefficient"` gave
+#'   no power gain and slightly more false credible sets.
+#'   Coefficient estimates use posterior expected squared residuals divided
+#'   by the number of observed samples, with a floor of
+#'   `sqrt(.Machine$double.eps)`. Correlations between transformed coefficients
+#'   are not estimated. Masked coefficients retain their initial variances.
+#'   A warm start inherits its original noise model when both noise controls
+#'   are omitted; changing it requires a new fit.
+#' @param residual_variance_scope Compatibility alias for `residual_noise`:
+#'   `"per_outcome"` corresponds to `"constant"`; `"per_scale"` and
+#'   `"per_coefficient"` have the same names in both interfaces. Default NULL
+#'   uses `residual_noise`. Supplying conflicting controls is an error.
 #' @param standardize logical, scale `X` columns to unit variance.
+#' @param standardize_Y logical, scale each response-position column
+#'   before the wavelet transform. Default TRUE preserves the historical
+#'   behavior. For a scalar response in original units, use FALSE. For a
+#'   functional response in original units, also set wavelet_standardize
+#'   to FALSE. Centering is retained.
+#' @param mixture_weights optional probabilities for the components
+#'   `c(0, prior_variance_grid)`; must sum to one. Applies to per_outcome
+#'   and per_scale normal mixtures. Overrides null_prior_init. Set
+#'   estimate_prior_variance to FALSE to hold this ash prior fixed.
 #' @param intercept logical, center `X` columns to mean zero.
 #' @param max_iter integer, maximum IBSS iterations. Default `50`.
 #' @param tol numeric, ELBO change tolerance for convergence.
@@ -105,13 +129,47 @@
 #'   collapsing `mfsusie()` to `susieR::susie()` for sanity
 #'   checks.
 #' @param convergence_method one of `"pip"` (default) or
-#'   `"elbo"`. `"pip"` stops when
-#'   `max(abs(prev_alpha - alpha)) < tol`, with stall detection
-#'   via `pip_stall_window`. `"elbo"` stops when the per-iter
-#'   ELBO change is below `tol`.
-#' @param pip_stall_window integer, number of consecutive
-#'   iterations without PIP improvement after which `"pip"`
-#'   convergence declares done. Default `5`.
+#'   `"elbo"`. `"pip"` stops on the state selected by
+#'   `convergence_state`; `"elbo"` additionally requires a small absolute
+#'   change in the penalized objective and always uses the full state.
+#'   Periodic cycles are diagnosed without modifying the posterior and
+#'   never count as convergence. The pip mode does not compute an ELBO.
+#' @param convergence_state one of `"alpha"` (default) or `"full"`.
+#'   `"alpha"` requires small changes in alpha, PIPs (susieR's pip rule)
+#'   and the residual variances, and stores no SNP-level moments between
+#'   sweeps. `"full"` additionally requires small relative changes in mu,
+#'   mu2 and the raw prior parameters; it keeps a copy of every
+#'   SNP-level moment (memory of order L x p x sum(T_m) per sweep) and can
+#'   fail to stop when a slab with negligible mass has an unidentified
+#'   scale or the prior optimiser returns slightly different optima.
+#' @param point_prior_update one of `"ebnm"` (default), `"weighted"` or
+#'   `"fixed_scale"`,
+#'   for `per_scale_normal` / `per_scale_laplace` priors. `"ebnm"` fits the
+#'   point prior of each (outcome, scale) by `ebnm` on the effect's
+#'   marginal estimates of the alpha-thinned SNPs with equal weights.
+#'   `"weighted"` maximizes the alpha-weighted normal-means likelihood
+#'   (the exact M step of the per-effect objective); it is slower and,
+#'   in 1,024-bin multi-outcome fits, prone to fitting the noise of the
+#'   SNP an effect selects.
+#'   `"fixed_scale"` holds each slab sd at its initial value (the prior
+#'   fitted to the lead SNP's marginal effects before the IBSS loop) and
+#'   updates only the slab mass by the exact alpha-weighted M step under
+#'   the floor (`per_scale_normal` only). With the slab sd fixed, the floor
+#'   cannot be offset by a wider slab, and the update is an M step of the
+#'   variational objective, so ELBO stopping is allowed.
+#'   Experimental: on full-size windows it needed 3-22 times the sweeps of
+#'   `"ebnm"` and gave occasional extra false credible sets, so `"ebnm"`
+#'   remains the default.
+#' @param null_floor_mode one of `"clip"` (default) or `"constrained"`,
+#'   how `ebnm_null_prior_weight` is applied. `"clip"` fits the point
+#'   prior without the floor, then raises the null weight to the floor
+#'   keeping the slab scale, so each coefficient's Bayes factor moves
+#'   toward 1 (shrinkage of the unconstrained fit; not an M step of any
+#'   objective). `"constrained"` re-optimizes the slab scale subject to the
+#'   floor (with `point_prior_update = "ebnm"` this uses the package's own
+#'   equal-weight optimizer instead of ebnm).
+#' @param pip_stall_window integer, maximum lag for short-cycle
+#'   diagnostics. Default `5`. This does not permit early stopping on a cycle.
 #' @param estimate_residual_variance logical. When `TRUE`
 #'   (default), update `sigma2` per IBSS iteration via
 #'   `update_variance_components`. When `FALSE`, hold `sigma2`
@@ -152,13 +210,14 @@
 #'   coefficient back-transforms. Default `TRUE`.
 #' @param control_mixsqp optional named list of `mixsqp` control
 #'   arguments forwarded to the per-(outcome, scale) M-step.
-#' @param mixture_null_weight numeric in `[0, 1]` or `NULL`,
+#' @param mixture_null_weight non-negative numeric or `NULL`,
 #'   ratio of null-pseudo-weight to data weight in the mixsqp
 #'   M-step. Regularizes the EB mixture prior toward null. `0`
-#'   is unregularized MLE. Internally scaled by `M` so the
-#'   null:data balance is invariant to outcome count; single-
-#'   outcome fits are unchanged. `NULL` (default) resolves to
-#'   `0.05` internally. Ignored on `prior_variance_scope \in
+#'   is unregularized MLE. The penalized objective adds
+#'   `mixture_null_weight * log(pi_0)` for each effect/outcome/prior
+#'   group, without scaling by the number of outcomes. For fSuSiE,
+#'   the corresponding setting is `nullweight = 1 + mixture_null_weight`.
+#'   `NULL` resolves to `0.05`. Ignored on `prior_variance_scope \in
 #'   {"per_scale_normal", "per_scale_laplace"}` (the spike
 #'   weight `pi_0` is fit by ebnm); a non-`NULL` value passed
 #'   on those paths emits a warning.
@@ -182,20 +241,16 @@
 #'   mixture weights `pi` for each effect `l` are stored after each
 #'   SER step and reloaded as the starting point for the same effect
 #'   in the next outer IBSS iteration (per-effect warm-start of the
-#'   prior). When `FALSE`, each SER step starts from the shared
-#'   initial prior regardless of previous iterations, which is closer
-#'   to the IBSS theoretical derivation (shared prior across effects).
-#'   Setting `FALSE` may reduce FDR inflation in high-resolution
-#'   wavelet fits where per-effect prior persistence can overfit to
-#'   cross-scale covariance structure in the data.
+#'   prior). When `FALSE`, each effect overwrites one shared working
+#'   prior, which is inherited by the next effect. This legacy update
+#'   is not a pooled empirical-Bayes M-step across effects and can cycle.
+#'   It cannot be used with ELBO convergence. Use `TRUE` for the
+#'   per-effect model described by the manuscript.
 #' @param max_inner_em_steps integer, number of M-step + alpha-update
 #'   sweeps run inside the post-loglik prior hook per (effect,
-#'   outer iter), to keep mixture pi and alpha in sync per effect per outer
-#'   iter, an issue unique to the prior update methods in mixsqp based model. The
-#'   `per_scale_normal` path already converges in few outer iters
-#'   (each scale's ebnm prior is fit independently and decouples
-#'   the pi-alpha drift), so the inner sweep adds little there
-#'   but does no harm.
+#'   outer iter), in addition to the first M-step. Thus zero means
+#'   one M-step per effect per sweep. All prior families refresh the
+#'   posterior moments and KL after the last M-step.
 #' @param model_init optional `mfsusie` fit object from a prior
 #'   call. When supplied, the IBSS loop is seeded from the
 #'   supplied `alpha`, `mu`, `mu2`, `KL`, `lbf`, `V`, `pi_V`,
@@ -208,6 +263,9 @@
 #'   the fit carries `Y_grid` (post-remap position-space Y) and
 #'   `X_eff` (per-effect alpha-weighted aggregate of X) so that
 #'   `mf_post_smooth(fit)` runs without re-passing the data.
+#'   Complete storage also retains the processed design X_smoothing
+#'   for exact residual predictions. Compact storage instead retains
+#'   per-effect training predictions, with O(n * L * sum(T_m)) storage.
 #'   Set `FALSE` to drop these and call
 #'   `mf_post_smooth(fit, X = X, Y = Y, ...)` instead; useful
 #'   when sharing fits where the per-individual data should
@@ -226,7 +284,8 @@
 #'   alpha-weighted 1 x T summary
 #'   `mu[[l]][[m]] = sum_j alpha[l, j] * mu_full[l, j, ]` (and
 #'   the analogous second-moment summary). Storage shrinks by
-#'   roughly factor `p`. The post-fit consumers `coef.mfsusie`,
+#'   roughly factor `p` for the moments, excluding cached training
+#'   predictions when attach_smoothing_inputs is TRUE. The post-fit consumers `coef.mfsusie`,
 #'   `mf_post_smooth`, `summary`, `print`, and the alpha-aggregated
 #'   plot views are numerically equivalent to `"complete"`. To
 #'   keep `coef` lossless on the raw-X scale, the fit also
@@ -254,12 +313,12 @@
 #'   \item{`pi_V`}{`list[M]` of `S_m x K` mixture-weight matrices.}
 #'   \item{`G_prior`}{`list[M]` of `list[S_m]` ash-shaped prior
 #'     records (mutated by the IBSS loop).}
-#'   \item{`sigma2`}{`list[M]`. Element m is either a scalar
-#'     (when `residual_variance_scope = "per_outcome"`, the
-#'     default) or a length-`S_m` vector of per-scale residual
-#'     variances (when `residual_variance_scope = "per_scale"`).
-#'     The richer per-scale shape is mfsusieR-specific;
-#'     downstream code reading `sigma2` should handle both.}
+#'   \item{`sigma2`}{`list[M]`. By default (`residual_noise = "constant"`),
+#'     element m is a scalar. Under `"per_coefficient"` it is a
+#'     length-`T_basis[m]` vector in packed wavelet order, and under
+#'     `"per_scale"` a length-`S_m` vector. Scalar outcomes have one variance in all modes.}
+#'   \item{`residual_noise`, `residual_variance_scope`}{The selected noise model
+#'     and its compatibility name.}
 #'   \item{`elbo`}{numeric vector of ELBO values per iteration.}
 #'   \item{`niter`, `converged`}{IBSS termination metadata.}
 #'   \item{`pip`}{length-p posterior inclusion probabilities.}
@@ -294,8 +353,7 @@ mfsusie <- function(X, Y,
                     cross_outcome_prior       = NULL,
                     prior_weights             = NULL,
                     residual_variance         = NULL,
-                    residual_variance_scope   = c("per_outcome",
-                                                  "per_scale"),
+                    residual_variance_scope   = NULL,
                     standardize               = TRUE,
                     intercept                 = TRUE,
                     max_iter                  = 50,
@@ -306,6 +364,7 @@ mfsusie <- function(X, Y,
                     greedy_lbf_cutoff          = 0.1,
                     estimate_prior_variance   = TRUE,
                     convergence_method        = c("pip", "elbo"),
+                    convergence_state         = c("alpha", "full"),
                     pip_stall_window          = 5L,
                     estimate_residual_variance = TRUE,
                     verbose                   = TRUE,
@@ -325,18 +384,29 @@ mfsusie <- function(X, Y,
                     max_inner_em_steps            = 5L,
                     min_bins_per_ebnm_group   = 1L,
                     ebnm_null_prior_weight    = NULL,
+                    point_prior_update        = c("ebnm", "weighted", "fixed_scale"),
+                    null_floor_mode           = c("clip", "constrained"),
                     cs_min_lead_pip           = 0,
                     attach_smoothing_inputs   = TRUE,
                     save_mu_method            = c("complete",
                                                   "aggregated",
-                                                  "lead")) {
+                                                  "lead"),
+                    standardize_Y             = TRUE,
+                    mixture_weights           = NULL,
+                    residual_noise            = c("constant", "per_coefficient", "per_scale")) {
   if (!is.logical(small_sample_correction) ||
       length(small_sample_correction) != 1L ||
       is.na(small_sample_correction)) {
     stop("`small_sample_correction` must be `TRUE` or `FALSE`.")
   }
   prior_variance_scope    <- match.arg(prior_variance_scope)
-  residual_variance_scope <- match.arg(residual_variance_scope)
+  if (!is.logical(standardize_Y) || length(standardize_Y) != 1L || is.na(standardize_Y))
+    stop("standardize_Y must be TRUE or FALSE")
+  noise_controls <- mf_residual_noise_controls(
+    if (missing(residual_noise)) NULL else match.arg(residual_noise),
+    residual_variance_scope, model_init)
+  residual_noise <- noise_controls$noise
+  residual_variance_scope <- noise_controls$scope
   save_mu_method          <- match.arg(save_mu_method)
 
   # Reject thinned fits as model_init: the IBSS warm-start needs the
@@ -358,6 +428,49 @@ mfsusie <- function(X, Y,
       prior_variance_scope), style = "hint")
   }
   convergence_method      <- match.arg(convergence_method)
+  convergence_state       <- match.arg(convergence_state)
+  if (convergence_method == "elbo") convergence_state <- "full"
+  point_prior_update      <- match.arg(point_prior_update)
+  null_floor_mode         <- match.arg(null_floor_mode)
+  # The ELBO is monotone only under an exact (constrained) M step. The ebnm
+  # update (equal SNP weights) and the clip floor are not M steps of the
+  # per-effect objective, so ELBO-based stopping is not meaningful with them.
+  # With estimate_prior_variance = FALSE the prior is never updated, so the
+  # update rule is irrelevant and the guard does not apply.
+  if (convergence_method == "elbo" && isTRUE(estimate_prior_variance) &&
+      prior_variance_scope %in% c("per_scale_normal", "per_scale_laplace") &&
+      point_prior_update != "fixed_scale" &&
+      (point_prior_update != "weighted" ||
+       (!is.null(ebnm_null_prior_weight) && ebnm_null_prior_weight > 0 &&
+        null_floor_mode != "constrained")))
+    stop("convergence_method = 'elbo' with a point prior requires ",
+         "point_prior_update = 'fixed_scale', or 'weighted' with ",
+         "null_floor_mode = 'constrained' when ebnm_null_prior_weight is set ",
+         "(the default updates are not M steps of the variational objective). ",
+         "Use convergence_method = 'pip'.")
+  if (point_prior_update == "fixed_scale" && prior_variance_scope == "per_scale_laplace")
+    stop("point_prior_update = 'fixed_scale' supports per_scale_normal only.")
+  if (!is.null(mixture_null_weight) &&
+      (!is.numeric(mixture_null_weight) || length(mixture_null_weight) != 1L ||
+       !is.finite(mixture_null_weight) || mixture_null_weight < 0))
+    stop("mixture_null_weight must be NULL or a finite non-negative number")
+  if (!is.null(prior_weights)) {
+    if (!is.numeric(prior_weights) || length(prior_weights) != ncol(X) ||
+        any(!is.finite(prior_weights)) || any(prior_weights < 0) ||
+        !is.finite(sum(prior_weights)) || sum(prior_weights) <= 0)
+      stop("`prior_weights` must have one finite nonnegative weight per SNP and a positive sum.")
+    prior_weights <- prior_weights / sum(prior_weights)
+  }
+  if (!is.null(ebnm_null_prior_weight)) {
+    if (!is.numeric(ebnm_null_prior_weight) || length(ebnm_null_prior_weight) != 1L ||
+        !is.finite(ebnm_null_prior_weight) || ebnm_null_prior_weight < 0 ||
+        ebnm_null_prior_weight > 1)
+      stop("`ebnm_null_prior_weight` must be NULL or a finite number in [0, 1].")
+    if (!prior_variance_scope %in% c("per_scale_normal", "per_scale_laplace"))
+      stop("`ebnm_null_prior_weight` requires a per_scale_normal or per_scale_laplace prior.")
+  }
+  if (convergence_method == "elbo" && (!isTRUE(cross_iter_prior) || small_sample_correction))
+    stop("ELBO convergence requires cross_iter_prior = TRUE and small_sample_correction = FALSE.")
 
   # The wavelet basis needs at least 4 sampled positions per curve.
   # 1 position routes to the scalar (degenerate) path; 2 or 3
@@ -388,6 +501,7 @@ mfsusie <- function(X, Y,
     intercept                = intercept,
     wavelet_magnitude_cutoff = wavelet_magnitude_cutoff,
     wavelet_standardize      = wavelet_standardize,
+    standardize_Y            = standardize_Y,
     wavelet_qnorm            = wavelet_qnorm,
     verbose                  = verbose
   )
@@ -400,8 +514,21 @@ mfsusie <- function(X, Y,
     prior_variance_grid     = prior_variance_grid,
     prior_variance_scope    = prior_variance_scope,
     null_prior_init         = null_prior_init,
+    mixture_weights        = mixture_weights,
     min_bins_per_ebnm_group = as.integer(min_bins_per_ebnm_group)
   )
+  # Make the first E step feasible too; this also canonicalizes pure-slab
+  # and pure-null ebnm records before later constrained weighted updates.
+  if (prior_variance_scope %in% c("per_scale_normal", "per_scale_laplace")) {
+    for (m in seq_along(prior$G_prior)) {
+      for (s in seq_along(prior$G_prior[[m]])) {
+        g <- mf_constrain_point_prior(prior$G_prior[[m]][[s]]$fitted_g,
+                                      ebnm_null_prior_weight %||% 0)
+        prior$G_prior[[m]][[s]]$fitted_g <- g
+        prior$pi[[m]][s, ] <- g$pi
+      }
+    }
+  }
 
   # 3. Assemble params for `susie_workhorse`.
   params <- list(
@@ -411,10 +538,14 @@ mfsusie <- function(X, Y,
     cross_outcome_prior        = cross_outcome_prior,
     residual_variance          = residual_variance,
     residual_variance_scope    = residual_variance_scope,
+    residual_noise             = residual_noise,
     estimate_residual_variance = isTRUE(estimate_residual_variance),
     estimate_prior_variance    = isTRUE(estimate_prior_variance),
     estimate_prior_method      = "EM",  # placeholder; placement is via post_loglik_prior_hook.mf_individual
     convergence_method         = convergence_method,
+    convergence_state          = convergence_state,
+    point_prior_update         = point_prior_update,
+    null_floor_mode            = null_floor_mode,
     pip_stall_window           = pip_stall_window,
     check_null_threshold       = 0,
     prior_tol                  = 1e-9,
@@ -425,7 +556,11 @@ mfsusie <- function(X, Y,
     n_purity                   = 100,
     intercept                  = intercept,
     standardize                = standardize,
-    track_fit                  = track_fit,
+    # Collect snapshots through our convergence hook. The backbone finalizer
+    # makes an additional scalar-only sigma2 snapshot, which cannot accept a
+    # single outcome containing a coefficient variance vector.
+    track_fit                  = FALSE,
+    mf_track_fit               = isTRUE(track_fit),
     verbose                    = verbose,
     mixture_null_weight        = mixture_null_weight,
     alpha_thin_eps             = alpha_thin_eps,
@@ -440,7 +575,7 @@ mfsusie <- function(X, Y,
     # rather than leaving it NULL (NULL would trip an `&& nrow(...) == 1`
     # short-circuit when use_NIG is undefined).
     use_NIG                    = FALSE,
-    residual_variance_lowerbound = 0,
+    residual_variance_lowerbound = if (residual_noise == "per_coefficient") sqrt(.Machine$double.eps) else 0,
     residual_variance_upperbound = Inf,
     model_init                 = model_init,
     small_sample_correction    = small_sample_correction,
@@ -455,6 +590,13 @@ mfsusie <- function(X, Y,
   #    work dispatches to the .mf_individual / .mfsusie S3 methods
   #    registered by `.onLoad`.
   fit <- susie_workhorse(data, params)
+  if (isTRUE(track_fit)) {
+    fit$trace <- track_ibss_fit.mf_individual(
+      data, list(track_fit=TRUE), fit, fit$mf_tracking %||% list(),
+      fit$niter + 1L, fit$elbo)
+    fit$trace <- make_susie_track_history(fit)
+    fit$mf_tracking <- NULL
+  }
 
   # Fix 3: filter CS whose lead-SNP PIP falls below cs_min_lead_pip.
   # Targets spurious extra CS formed by null effects in per_scale_normal
@@ -478,15 +620,7 @@ mfsusie <- function(X, Y,
     }
   }
 
-  # Mask the iter-1 ELBO. mfsusie initialises sigma2 = var(Y) and
-  # does the first closed-form M-step at the end of iter 1; the
-  # iter-1 ELBO is computed against the inflated initial sigma2 and
-  # therefore sits well above iter-2's value. Marking it `NA_real_`
-  # keeps it out of `diff(fit$elbo)` plots / downstream consumers
-  # that don't already drop the leading element. `tail(fit$elbo, 1)`
-  # (used by `susie_get_objective`, refinement loops, etc.) is
-  # unaffected.
-  if (length(fit$elbo) >= 1L) fit$elbo[1] <- NA_real_
+  # Preserve every computed objective; do not hide an initial decrease.
 
   # 5. Attach the smoothing inputs unless the caller opted out.
   #    `Y_grid[[m]]` is the post-remap, position-space Y on the
@@ -495,6 +629,7 @@ mfsusie <- function(X, Y,
   #    `X_raw %*% alpha[l, ]` and serves as the per-effect
   #    regression predictor for `mf_post_smooth()`.
   if (attach_smoothing_inputs) {
+    fit$X_smoothing <- data$X
     fit$Y_grid <- vector("list", data$M)
     for (m in seq_len(data$M)) {
       fit$Y_grid[[m]] <- data$Y[[m]]
@@ -524,6 +659,7 @@ mfsusie <- function(X, Y,
     scale_index     = data$scale_index,
     csd           = data$csd,
     X_center        = data$wavelet_meta$X_center,
+    X_center_by_outcome = data$wavelet_meta$X_center_by_outcome,
     X_scale         = data$wavelet_meta$X_scale,
     column_center   = data$wavelet_meta$column_center,
     column_scale    = data$wavelet_meta$column_scale,
@@ -537,6 +673,14 @@ mfsusie <- function(X, Y,
   # 7. Apply save_mu_method storage policy. Default "complete" leaves
   #    fit unchanged. Non-complete modes shrink mu/mu2 by factor p
   #    and disable predict(newx), per-variant lfsr, and model_init.
+  if (attach_smoothing_inputs && save_mu_method != "complete") {
+    # Compact SNP moments cannot recover E[X_j b_j]. Retain the smaller
+    # training-prediction representation before discarding those moments.
+    fit$smoothing_fitted_wavelet <- lapply(seq_len(nrow(fit$alpha)), function(l)
+      lapply(seq_len(data$M), function(m)
+        mf_design(data,m) %*% (fit$alpha[l,] * fit$mu[[l]][[m]])))
+    fit$X_smoothing <- NULL
+  }
   fit <- mf_apply_save_mu_method(fit, save_mu_method)
 
   fit

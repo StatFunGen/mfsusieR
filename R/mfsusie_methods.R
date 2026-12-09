@@ -112,7 +112,9 @@ predict.mfsusie <- function(object, newx = NULL, ...) {
   }
   for (m in seq_len(M)) {
     coef_wavelet <- mf_total_wavelet(object, m)        # p x T_basis
-    pred_wavelet <- newx_std %*% coef_wavelet           # n_new x T_basis
+    offset <- meta$X_center_by_outcome[[m]]
+    xm <- if (is.null(offset)) newx_std else sweep(newx_std, 2, offset, "-")
+    pred_wavelet <- xm %*% coef_wavelet                # n_new x T_basis
     out[[m]] <- mf_invert_per_outcome(pred_wavelet, m, meta)
   }
   out
@@ -506,6 +508,8 @@ lfsr_from_gaussian <- function(mean, sd) {
   fit$X_eff <- vector("list", L)
   X_centered <- if (any(meta$X_center != 0))
     sweep(X, 2, meta$X_center, "-") else X
+  if (mf_save_mu_method(fit) == "complete")
+    fit$X_smoothing <- sweep(X_centered,2,meta$X_scale,"/")
   for (l in seq_len(L)) {
     # alpha-weighted aggregate of (raw) X columns
     fit$X_eff[[l]] <- as.numeric(X_centered %*% fit$alpha[l, ])
@@ -834,6 +838,23 @@ mf_post_smooth <- function(fit,
   T_pos <- length(meta$pos[[m]])
   csd_m <- meta$column_scale[[m]]
   out  <- matrix(0, nrow = length(fit$X_eff[[1]]), ncol = T_pos)
+  if (!is.null(fit$smoothing_fitted_wavelet) ||
+      (!is.null(fit$X_smoothing) && mf_save_mu_method(fit) == "complete")) {
+    xm <- fit$X_smoothing
+    offset <- meta$X_center_by_outcome[[m]]
+    if (!is.null(xm) && !is.null(offset)) xm <- sweep(xm, 2, offset, "-")
+    for (l in seq_len(L)) {
+      if (l == exclude) next
+      pred <- if (!is.null(fit$smoothing_fitted_wavelet)) fit$smoothing_fitted_wavelet[[l]][[m]] else
+        xm %*% (fit$alpha[l, ] * fit$mu[[l]][[m]])
+      out <- out + mf_invert_dwt(pred,
+        column_center = rep(0, ncol(pred)), column_scale = csd_m,
+        wavelet_center = rep(0, ncol(pred)),
+        wavelet_scale = meta$wavelet_scale[[m]],
+        filter_number = meta$wavelet_filter, family = meta$wavelet_family)
+    }
+    return(out)
+  }
   for (l in seq_len(L)) {
     if (l == exclude) next
     # Alpha-weighted aggregate per-position wavelet coefficient

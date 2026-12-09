@@ -88,7 +88,7 @@ initialize_susie_model.mf_individual <- function(data, params, var_y, ...) {
 
   # Residual variance. `sigma2` is a list[M]: scalar entries under
   # `per_outcome`, length-S_m vectors under
-  # `per_scale` (the default). Falls back to `var_y` when
+  # `per_scale`, or coefficient vectors under `per_coefficient`. Falls back to `var_y` when
   # `params$residual_variance` is NULL.
   sigma2 <- params$residual_variance
   if (is.null(sigma2)) {
@@ -133,6 +133,8 @@ initialize_susie_model.mf_individual <- function(data, params, var_y, ...) {
     lbf_variable      = matrix(NA_real_, nrow = L, ncol = p),
     lbf_variable_outcome       = lbf_variable_outcome,
     sigma2            = sigma2,
+    residual_variance_scope = params$residual_variance_scope,
+    residual_noise    = params$residual_noise,
     pi                = prior_weights,
     fitted            = fitted_values,
     # Per-outcome SER scratch slots, populated in-place by

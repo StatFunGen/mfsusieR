@@ -19,6 +19,7 @@ initialize_susie_model     <- NULL
 initialize_fitted          <- NULL
 get_cs                     <- NULL
 make_track_snapshot        <- NULL
+make_susie_track_history   <- NULL
 vloglik_point_laplace      <- NULL
 
 #' @keywords internal
@@ -37,7 +38,8 @@ vloglik_point_laplace      <- NULL
                "initialize_susie_model",
                "initialize_fitted",
                "get_cs",
-               "make_track_snapshot")) {
+               "make_track_snapshot",
+               "make_susie_track_history")) {
     assign(fn, get(fn, envir = susie_ns), envir = pkg_ns)
   }
   assign("vloglik_point_laplace",
@@ -62,6 +64,8 @@ vloglik_point_laplace      <- NULL
     "update_derived_quantities",
     "update_model_variance",
     "Eloglik",
+    "get_objective",
+    "check_convergence",
     "track_ibss_fit",
     "trim_null_effects",
     # one-shot init / finalize
@@ -87,12 +91,6 @@ vloglik_point_laplace      <- NULL
     "get_posterior_mean_l",
     "get_posterior_mean_sum",
     "get_posterior_moments_l",
-    # Override susieR's `get_objective.default` to first refresh per-
-    # effect lbf[l] / KL[l] against the iter-final pi_V before the
-    # ELBO read. Without the refresh, the per-iteration ELBO is a
-    # hybrid quantity (Eloglik at iter-final state, KL[l] at state-
-    # when-l-was-updated). See `refresh_lbf_kl.mf_individual`.
-    "get_objective",
     # Verbose-row formatting hook used by check_convergence.default
     # so the per-iteration line shows the list-of-vectors sigma2 in a
     # compact, fixed-width form rather than the default scalar

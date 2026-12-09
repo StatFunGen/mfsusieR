@@ -2,13 +2,8 @@
 #
 # Covers: fit -> HMM post-smooth -> CS -> LFSR -> posthoc
 # Not a parity test. Documents call signatures, output structure, and
-# known divergences (D1-D3).
-#
-# D1. sigma2: mfsusieR > mvf because mvf ER2 bias correction is missing
-#     predictor_weights (deflated ~2x).
-# D2. Bhat/Shat: mvf uses per-variable marginal SE; mfsusieR uses global
-#     sigma2/xtx. Different algorithm, not a bug.
-# D3. ELBO KL sign error in mvf; does not affect PIP convergence.
+# output conventions. Both development packages now use coefficient residual
+# variances, predictor-weighted posterior uncertainty and residual SEs.
 #
 # Companion: inst/notes/sessions/2026-05-11-mfsusier-vs-mvf-engineering-comparison.md
 
@@ -62,6 +57,7 @@ MWE_CTRL <- list(convtol.sqp = 1e-8, numiter.em = 20L, tol.svd = 1e-10, verbose 
     mixture_null_weight  = 0.12,
     control_mixsqp       = MWE_CTRL,
     L_greedy             = NULL,
+    residual_noise       = "per_coefficient",   # mvf estimates one variance per coefficient
     tol = 1e-4, max_iter = 30L, verbose = FALSE
   )
   fit_mf <- mf_post_smooth(fit_mf, method = "HMM")
@@ -85,7 +81,8 @@ MWE_CTRL <- list(convtol.sqp = 1e-8, numiter.em = 20L, tol.svd = 1e-10, verbose 
     pos             = pos,
     L               = MWE_L,
     prior           = "mixture_normal",
-    nullweight      = 0.7,
+    # mvf uses nullweight - 1 as the added null-component penalty.
+    nullweight      = 1.12,
     maxit           = 30L,
     tol             = 1e-4,
     greedy          = FALSE,
@@ -137,15 +134,15 @@ test_that("PIP: both packages return a length-p vector", {
     paste(round(c$mvf$pip[sig], 3), collapse = "/")))
 })
 
-test_that("sigma2: mfsusieR > mvf (D1: correct vs deflated ER2)", {
+test_that("sigma2: both packages store positive coefficient variances", {
   c <- .get_fits()
-  # mfsusieR: list of M scalars
+  # Both fields contain variances, despite mvf's historical sd_f name.
   s_mf  <- unlist(c$mf$sigma2)
-  # mvf: $sigma2$sd_f stores SDs, not variances; square to compare
-  s_mvf <- unlist(c$mvf$sigma2$sd_f)^2
-  expect_true(all(s_mf > s_mvf))
-  message(sprintf("sigma2 mfsusieR/mvf ratio: [%s]",
-    paste(round(s_mf / s_mvf, 2), collapse = "/")))
+  s_mvf <- unlist(c$mvf$sigma2$sd_f)
+  expect_length(s_mf,c$d$M*c$d$T_y)
+  expect_length(s_mvf,c$d$M*c$d$T_y)
+  expect_true(all(is.finite(s_mf) & s_mf>0))
+  expect_true(all(is.finite(s_mvf) & s_mvf>0))
 })
 
 test_that("CS: count and purity accessible from both fits", {
@@ -252,16 +249,4 @@ test_that("posthoc: explicit call (mfsusieR) vs automatic (mvf)", {
     length(pc$susiex), length(non_null)))
 })
 
-# ── Observed results on the MWE fixture (seed=42, n=60, p=80, M=2, T=32) ─────
-#
-# CS members:   identical — CS1={SNP 10}, CS2={SNP 60} in both packages.
-# PIP at signals: both return PIP=1 for SNP 10 and SNP 60.
-# PIP at nulls: mfsusieR rounds to 0 for all null SNPs; mvf gives ~0.012
-#   to a few null SNPs. Direct consequence of D1: mvf sigma2 is lower
-#   (0.822 vs 0.909), making log-BF slightly inflated on null SNPs.
-# sigma2:       mfsusieR ~0.909, mvf ~0.822, ratio ~1.11 (D1 ER2 bug).
-# Convergence:  mfsusieR 3 iterations, mvf 5 iterations.
-#
-# On this strong-signal dataset the two packages agree on the main findings
-# (CS, top PIPs). The D1 sigma2 deflation becomes more consequential on
-# weak-signal or null data, where inflated log-BF pushes null SNPs into CS.
+# Numerical residual-moment parity is tested separately in test_coefficient_noise.R.

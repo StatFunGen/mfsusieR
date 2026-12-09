@@ -462,7 +462,7 @@ test_that("update_variance_components errors on unrecognized method", {
 # is a one-shot non-monotone step. The audit test floor is `1e-10`,
 # four orders of magnitude tighter than the smoke test's `1e-6`.
 
-test_that("mfsusie ELBO is non-decreasing post-iter-1 at machine precision (<= 1e-10)", {
+test_that("unpenalized unthinned EM has a non-decreasing ELBO from the first iteration", {
   set.seed(mfsusier_test_seed())
   n <- 40; J <- 10; T_per_outcome <- c(64L, 32L)
   X <- matrix(rnorm(n * J), nrow = n)
@@ -481,12 +481,14 @@ test_that("mfsusie ELBO is non-decreasing post-iter-1 at machine precision (<= 1
   # correct, just slow; we want max_iter > niter so the convergence
   # warning doesn't fire and so the monotonicity check has real data
   # past the iter-1 transient.
-  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, X, Y, L = 5, max_iter = 200, verbose = FALSE)
+  fit <- mfsusie(wavelet_qnorm = FALSE, wavelet_standardize = FALSE, X, Y,
+    L = 5, max_iter = 200, verbose = FALSE, convergence_method = "elbo",
+    mixture_null_weight = 0, alpha_thin_eps = 0)
 
   # Need at least three iterations to make the post-iter-1 check
   # meaningful (drop the first diff, then test the remainder).
   expect_true(length(fit$elbo) >= 3L)
-  diffs_post1 <- diff(fit$elbo)[-1]
+  diffs_post1 <- diff(fit$elbo)
   # Machine-precision tolerance with a small slack for FP summation
   # noise. A real ELBO bug would show up as a downward step orders
   # of magnitude larger than 1e-10.

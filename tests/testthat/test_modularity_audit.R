@@ -39,7 +39,8 @@ test_that("R/ source does not contain forbidden D12 strings (except R/fsusie.R)"
   for (path in R_FILES) {
     rel <- sub(".*/R/", "R/", path)
     if (rel %in% exempt) next
-    body <- read_file_text(path)
+    # Provenance in comments is harmless; enforce runtime independence.
+    body <- paste(deparse(parse(path, keep.source=FALSE)), collapse="\n")
     for (pat in forbidden) {
       if (grepl(pat, body, perl = TRUE)) {
         bad <- c(bad, sprintf("%s: matches /%s/", rel, pat))

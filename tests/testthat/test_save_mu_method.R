@@ -82,8 +82,15 @@ test_that("coef.mfsusie aggregated is numerically equivalent to complete", {
 test_that("coef.mfsusie lead diverges from complete (cheap-coef, biased)", {
   .timed("coef lead divergence", {
     obj_full <- build_toy_fit(save_mu_method = "complete")
-    obj_ld   <- build_toy_fit(save_mu_method = "lead")
-    diff_max <- max(abs(coef(obj_full$fit)[[1]] - coef(obj_ld$fit)[[1]]))
+    # Strong signals can yield alpha exactly one at the lead SNP, in which
+    # case the two storage modes correctly agree. Make assignment uncertainty
+    # explicit so this test exercises the approximation rather than fit order.
+    p <- ncol(obj_full$fit$alpha)
+    lead <- which.max(obj_full$fit$alpha[1,])
+    obj_full$fit$alpha[1,] <- 1/(p+1)
+    obj_full$fit$alpha[1,lead] <- 2/(p+1)
+    fit_lead <- mf_thin(obj_full$fit,"lead")
+    diff_max <- max(abs(coef(obj_full$fit)[[1]] - coef(fit_lead)[[1]]))
     expect_gt(diff_max, 1e-3)
   })
 })
