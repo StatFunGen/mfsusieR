@@ -1,0 +1,333 @@
+---
+title: "Parameter defaults and ATAC-seq settings"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{Parameter defaults and ATAC-seq settings}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
+```
+
+## Which defaults does this guide describe?
+
+This guide documents the configuration proposed in
+[PR #23](https://github.com/StatFunGen/mfsusieR/pull/23), pinned to commit
+[`2306a1b`](https://github.com/StatFunGen/mfsusieR/tree/2306a1bd235fe970524930c83d5800c8deb33f42).
+At the time of writing, that PR is unmerged and `main` is `d09d034`.
+**The PR #23 defaults below are not a description of that current `main` API.**
+For example, `point_prior_update`, `null_floor_mode`, `convergence_state`,
+`residual_noise` and `standardize_Y` are not exposed there. Both revisions use
+package version `0.0.2`, so the version number alone does not identify the API.
+Examples are displayed without running fits during the documentation build.
+
+There are two separate choices:
+
+1. **Package defaults:** what a call to `mfsusie(X, Y)` selects in the pinned
+   PR #23 revision.
+2. **An explicit ATAC candidate:** additional choices made for adjusted,
+   multi-cell-type functional ATAC responses. This is a provisional analysis
+   configuration, not a universal error-control guarantee.
+
+In particular, installing PR #23 does **not** automatically select
+`prior_variance_scope = "per_scale_normal"`, a coefficient null floor of `.99`,
+or wavelet quantile normalization.
+
+## Default profile and explicit ATAC choices
+
+The values come from the pinned
+[`mfsusie()` formals and guards](https://github.com/StatFunGen/mfsusieR/blob/2306a1bd235fe970524930c83d5800c8deb33f42/R/mfsusie.R).
+Arguments specific to a prior family only affect that family.
+
+| Parameter | PR #23 package default | Explicit ATAC candidate | Purpose |
+|---|---|---|---|
+| `prior_variance_scope` | `"per_outcome"` | `"per_scale_normal"` | Chooses both prior family and grouping; see below. |
+| `prior_variance_grid` | `NULL` | Same | Constructs a family-specific prior automatically; native point-prior initialization is data-driven. |
+| `ebnm_null_prior_weight` | `NULL` | `0.99` | A lower bound on coefficient spike mass for point priors. |
+| `point_prior_update` | `"ebnm"` | Same | How point-prior parameters are learned. |
+| `null_floor_mode` | `"clip"` | Same | How a positive point-prior spike floor is imposed. |
+| `cross_iter_prior` | `TRUE` | Same | Maintains separate learned priors for the latent effects across sweeps. |
+| `residual_noise` | `"constant"` | Same | One residual variance per outcome, constant across its coefficients. |
+| `convergence_method` / `convergence_state` | `"pip"` / `"alpha"` | Same | Checks assignment/PIP and residual-variance stability. |
+| `wavelet_qnorm` | `FALSE` | `TRUE` | Optional rank-based normal scores in wavelet space. |
+| `standardize_Y` / `wavelet_standardize` | `TRUE` / `TRUE` | Same | Scales response positions before the transform and coefficients afterward. |
+| `max_padded_log2` | `10` | Same | Caps the padded grid length at 1,024; does not force all outcomes to that length. |
+| `L` / `L_greedy` / `greedy_lbf_cutoff` | `20` / `5` / `0.1` | Same | Latent-slot capacity and greedy growth. |
+| `max_iter` / `tol` | `50` / `1e-4` | Same | Per-round iteration budget and convergence tolerance. |
+| `coverage` / `min_abs_corr` | `0.95` / `0.5` | Same; also report purity >= `0.8` | Posterior CS coverage and an LD-purity filter. |
+| `save_mu_method` | `"complete"` | `"aggregated"` | Storage versus availability of later prediction and warm starts. |
+
+The four defaults changed by PR #23 relative to the PR #21/#22 implementation
+are `point_prior_update`, `null_floor_mode`, `convergence_state` and
+`residual_noise`. The first two govern **point-prior** behavior: they do not turn
+the generic `"per_outcome"` mixture prior into the explicit ATAC point prior.
+With no positive coefficient floor, there is also no floor for `"clip"` to impose.
+
+## Why these fitting defaults were chosen
+
+### Point-prior fitting: `ebnm` and `clip`
+
+With `point_prior_update = "ebnm"`, the point-normal prior is fitted with equal
+observation weights over the SNP estimates retained for that effect. The default
+`alpha_thin_eps = 5e-5` retains SNPs whose per-effect assignment probability is
+strictly above this threshold, with the leading SNP retained as a fallback.
+Thus this is **not** equal weighting over every SNP: selection feedback can
+remain. `alpha_thin_eps = 0` disables thinning, at additional computational cost.
+
+The alternative `"weighted"` optimizes an alpha-weighted normal-means objective.
+It can be substantially more expensive, and
+optimizing an empirical prior does not itself calibrate false discoveries.
+The numerical optimizer is not a guarantee of a global optimum.
+
+For a positive coefficient null floor, `null_floor_mode = "clip"` fits without
+that floor and then raises the spike mass if necessary, retaining the slab width
+from that solve. In contrast, `"constrained"` can widen the slab while optimizing
+under the floor. Clipping limits that compensation and was chosen as practical
+regularization following the permutation behavior reported in PR #23.
+
+These choices are not an algebraic correction to a mathematically invalid
+constrained likelihood. Neither equal-weight fitting nor clipping is in general the M-step
+of the stated alpha-weighted ELBO. Raising spike mass moves a coefficient's Bayes
+factor toward one for a fixed slab; it does not imply that every whole-function
+Bayes factor decreases after multiplication or iterative refitting.
+
+Consequently, the ATAC recipe uses PIP/state stopping. With adaptive point priors,
+ELBO stopping requires either `point_prior_update = "fixed_scale"` for the
+normal-slab family, or `"weighted"` updates with `"constrained"` floor handling
+whenever a positive floor is imposed. The fixed-scale path optimizes the slab
+mass with its width held fixed and is permitted regardless of the floor-mode
+label. With `estimate_prior_variance = FALSE`, the point-prior update restriction
+does not apply. ELBO always requires `cross_iter_prior = TRUE` and
+`small_sample_correction = FALSE`, and automatically uses full-state checking.
+
+### Residual noise: `constant`
+
+`"constant"` estimates a separate variance for **each outcome**, pooling that
+outcome's coefficients. It does not force all cell types to have the same
+variance. It reduces the number of noise parameters relative to
+`"per_coefficient"`; the latter estimates a variance for each coefficient.
+`"per_scale"` is an intermediate pooling option.
+
+PR #23 reports that coefficient-specific noise added false sets without a net
+power benefit in its paired ATAC comparison. This motivates the simpler default,
+not a claim that heteroscedastic noise can never help. None of these diagonal
+variance choices models residual correlation across positions or cell types.
+Changing the noise option alone is not a demonstrated general cure for inflated
+credible sets.
+
+### Convergence: `pip` with `alpha` state
+
+The compact state checks alpha, PIPs and residual variance without retaining
+copies of every SNP-level posterior moment and fitted prior for comparison.
+This reduces memory and avoids requiring weakly identified prior parameters to
+settle merely to stop a fine-mapping fit. It does not establish that every fitted
+curve, moment or prior parameter has reached a fixed point. Use the full-state
+option when that stronger notion of convergence is needed, with its additional
+memory and runtime cost.
+
+`tol` is not simply an ELBO tolerance: in the default mode it governs state/PIP
+stability, and it is also used in inner component-evidence refinement. The
+default `max_inner_em_steps = 5L` permits up to five additional refinements after
+the first update. Keep convergence diagnostics, cycle indicators and warnings;
+discarding difficult fits can bias a performance comparison.
+
+## Pooling scales and choosing a prior family
+
+| `prior_variance_scope` | Prior family | Pooling within an outcome |
+|---|---|---|
+| `"per_outcome"` | Normal mixture on a variance grid | One mixture across scales |
+| `"per_scale"` | Normal mixture on a variance grid | Separate mixtures by scale |
+| `"per_scale_normal"` | Spike plus a normal slab with learned width | Separate point priors by scale unless groups are merged |
+| `"per_scale_laplace"` | Spike plus a Laplace slab with learned scale | Separate point priors by scale unless groups are merged; `fixed_scale` is unavailable |
+
+The generic `"per_outcome"` default is retained from `main`. It fits one mixture
+weight vector per outcome rather than one per outcome and scale, reducing the
+number of mixture-weight optimizations and sharing information across scales
+without selecting an ATAC-specific point prior.
+Pooling uses more coefficients to estimate fewer group-specific parameters. Separate
+scale priors allow different effect magnitudes at coarse and fine resolutions,
+but introduce more opportunities for empirical adaptation. Neither is uniformly
+better for every shape or signal-to-noise ratio.
+
+Switching `"per_scale_normal"` to `"per_outcome"` changes **both the family and
+the pooling**. A comparison intended to isolate grouping should keep the family,
+initialization, preprocessing and other settings matched. For grid mixtures,
+compare `"per_scale"` with `"per_outcome"`. For point priors,
+`min_bins_per_ebnm_group` merges adjacent scales within each outcome; its default
+`1L` leaves scales separate. A sufficiently large value can pool all its
+coefficients, but regrouping also changes the native data-driven initialization.
+These choices do not pool cell types together or introduce a cross-cell-type
+effect covariance model.
+
+There are three different kinds of null-prior controls:
+
+| Argument | Meaning | What it is not |
+|---|---|---|
+| `null_prior_init` (default `0`) | Initial spike mass for grid mixtures or a user-supplied point-prior slab; native data-driven point-prior initialization estimates its own mass | A lower bound maintained throughout fitting |
+| `mixture_null_weight` | A nonnegative penalty/pseudo-weight on `log(pi0)` for grid-mixture fitting; `NULL` resolves to `0.05` | A null probability or a 5% false-CS target |
+| `ebnm_null_prior_weight` | A coefficient spike-mass floor for point priors; `NULL` imposes no floor | A whole-region null probability |
+
+Passing `ebnm_null_prior_weight = .99` to `"per_outcome"` or `"per_scale"` is an
+error. A grid-prior comparison must remove that argument rather than carry it
+over from the ATAC settings. `mixture_null_weight` is inactive for point priors;
+it is not a substitute for the point-prior floor.
+
+`cross_iter_prior = FALSE` also does not freeze the prior: it uses legacy shared
+working-prior updates overwritten by successive effects. `point_prior_update =
+"fixed_scale"` holds the initial slab width while updating its mass, and that
+initial width can still be learned from the data. Even
+`estimate_prior_variance = FALSE` freezes the initialized prior, not necessarily
+an externally specified prior. Record initialization when testing these choices.
+
+## An explicit candidate for multi-cell-type ATAC
+
+Keep one functional response per cell type, with donor rows aligned to `X`.
+Use the intended normalization and covariate adjustment before fitting. An
+already adjusted, signed response must not be passed through another `log1p`.
+Represent genuinely missing measurements as missing values, not invented zero
+counts; a measured zero is still a valid observation.
+
+The `.99` floor favors sparse **wavelet coefficients**, not a 99% probability
+that an entire effect or region is null. Under independent coefficient spikes
+with mass `pi0`, the all-zero probability across `K` coefficients is `pi0^K`.
+A large coefficient spike mass therefore does not supply a large component-null
+probability automatically. The application-specific comparison discussed in
+[PR #23's design D7](https://github.com/StatFunGen/mfsusieR/blob/2306a1bd235fe970524930c83d5800c8deb33f42/inst/openspec/changes/fix-point-prior-floor-and-convergence/design.md)
+motivated `.99` over `.95` for false-CS behavior. It did not establish an optimal
+floor: weak-signal power remained limited, and strong regularization can lose
+weak or distributed effects. Assess a floor with both power and false-CS rates.
+
+`wavelet_qnorm = TRUE` is an explicit ATAC preprocessing choice. It produces
+rank-based normal scores, not independent errors: dependence and heterogeneous
+donor precision can remain. In the pinned implementation, tie breaking reuses a
+seed across columns. Heavily tied inputs need separate assessment; this candidate
+is scoped to prepared responses with untied retained wavelet coefficients,
+not raw sparse count matrices. The
+1,024-bin cap is likewise a resolution/computation choice, not a proved optimum.
+
+```{r explicit-atac-settings}
+# Requires the API described above; version 0.0.2 alone is insufficient.
+required <- c("point_prior_update", "null_floor_mode", "convergence_state",
+              "residual_noise", "standardize_Y")
+if (!all(required %in% names(formals(mfsusieR::mfsusie)))) {
+  stop("These settings require the PR #23 API; check the installed Git revision.")
+}
+
+atac_settings <- list(
+  prior_variance_scope = "per_scale_normal",
+  cross_iter_prior = TRUE,
+  ebnm_null_prior_weight = 0.99,
+  point_prior_update = "ebnm",
+  null_floor_mode = "clip",
+  residual_noise = "constant",
+  convergence_method = "pip",
+  convergence_state = "alpha",
+  standardize_Y = TRUE,
+  wavelet_qnorm = TRUE,
+  wavelet_standardize = TRUE,
+  max_padded_log2 = 10L,
+  L = 20L,
+  L_greedy = 5L,
+  greedy_lbf_cutoff = 0.1,
+  max_iter = 50L,
+  tol = 1e-4,
+  coverage = 0.95,
+  min_abs_corr = 0.5,
+  small_sample_correction = FALSE,
+  save_mu_method = "aggregated"
+)
+fit <- do.call(mfsusieR::mfsusie,
+              c(list(X = X, Y = Y_by_celltype, pos = pos_by_celltype),
+                atac_settings))
+
+# Keep native and higher-purity reporting rules distinguishable.
+native_cs <- fit$sets$cs
+high_purity_cs <- if (length(native_cs)) {
+  keep <- !is.na(fit$sets$purity[, 1]) & fit$sets$purity[, 1] >= 0.8
+  native_cs[keep]
+} else list()
+```
+
+`save_mu_method = "aggregated"` reduces retained output, but the resulting fit
+cannot be used for `model_init` or new-`X` prediction. Choose `"complete"` if those
+operations are required. This storage choice is separate from prior calibration.
+Also, `model_init` starts a new warm-started call; it is not an exact checkpoint
+of an interrupted fit.
+The small-sample correction is left off: its `n - 1` calculation is not a general
+replacement for covariate-adjusted residual degrees of freedom.
+
+## Greedy fitting is not credible-set selection
+
+The default search starts with five latent slots and can grow to 20. Growth is
+allowed when every component's natural-log Bayes factor reaches `.1`, about a
+Bayes factor of `1.105`. This is a search heuristic, not a discovery cutoff.
+Diffuse components can meet it without yielding a credible set. More latent
+slots therefore do not necessarily mean more reported CS.
+
+`max_iter = 50` applies to each greedy round, not to the entire call. In the
+tested backbone, returned iteration/convergence fields describe the final
+round; retain warnings from earlier rounds as well. `L_greedy = NULL` fits the
+requested `L` immediately. A fixed `L = 1` experiment can diagnose first-effect
+false positives but cannot test whether extra components are added after a true
+effect. Reducing `L`, raising the growth cutoff or coarsening the grid may reduce
+runtime, but must be checked for loss of secondary or spatially narrow signals.
+
+## How to assess calibration and power
+
+Three numbers have different meanings:
+
+- `coverage = .95` is the posterior mass used to construct a candidate CS.
+- `min_abs_corr` filters sets by within-set LD purity. Record the default `.5` and
+  a separate `.8` reporting rule distinctly. `cs_min_lead_pip` filters using the
+  maximum global SNP PIP within the set; its default `0` adds no such filter.
+- A 5% complete-null false-CS target is
+  `P(at least one reported CS | no genetic effect in the region) <= .05`.
+
+Neither nominal CS coverage, purity, convergence nor a `.99` coefficient floor
+implies the last statement. A pooled false-CS fraction is also different: under
+a complete null it is 100% whenever any discovery is made, regardless of how
+rarely a region produces a discovery.
+
+PR #23's reported permutation and semi-synthetic comparisons motivate its
+defaults, but include interim results and a selected application setting. They
+do not establish universal 5% null control or Gaussian-equivalent power. Gaussian
+simulations with different prior families, resolution, numbers of outcomes or
+without complete-null cases do not answer that question directly. Quantile
+normalization also does not make an ATAC experiment identical to Gaussian noise.
+
+For an application-specific comparison, keep genotypes, signal shapes, sample
+alignment, preprocessing, initialization policy and CS reporting rules matched.
+Include complete nulls and weak, shared and cell-type-specific signals. Report
+true-effect recovery, recovery without false sets, wrong/extra-CS rates and
+convergence; retain capped fits and disclose missing/error outcomes. Choose a
+profile using a separate validation set rather than repeatedly tuning to the
+same null permutations. Pooling, freezing priors or lowering `.99` should not be
+called improvements solely because they increase the number of discoveries.
+
+A valid region-association gate can separately control the probability of
+releasing any CS under a complete null, provided every released set requires
+passing that gate. This needs an appropriate nuisance-adjusted/block-aware null
+design preserving the joint cell-type structure; arbitrary permutation of
+already adjusted rows is not universally valid. An mfSuSiE-derived gate must
+recompute its whole adaptive score in each null replicate. Such a gate can impose
+an additional power cost, does not calibrate extra CS within signal-containing
+regions or individual PIPs, and does not replace across-region multiplicity
+control. It is not part of the fitting defaults above.
+
+For reproducibility, save the explicit argument list, installed Git revisions
+when available, package versions, session information, input/preprocessing
+provenance, convergence and warnings. `formals(mfsusieR::mfsusie)` identifies the
+installed API; do not infer its defaults solely from a report or package version.
+
+## Implementation and historical rationale
+
+- [PR #23: proposed defaults and reported experiments](https://github.com/StatFunGen/mfsusieR/pull/23).
+- [Pinned public API, validation and stopping guards](https://github.com/StatFunGen/mfsusieR/blob/2306a1bd235fe970524930c83d5800c8deb33f42/R/mfsusie.R).
+- [Point-prior optimization and floor handling](https://github.com/StatFunGen/mfsusieR/blob/2306a1bd235fe970524930c83d5800c8deb33f42/R/weighted_point_prior.R).
+- [Prior grouping within outcomes](https://github.com/StatFunGen/mfsusieR/blob/2306a1bd235fe970524930c83d5800c8deb33f42/R/prior_scale_mixture.R).
+- [Wavelet preprocessing and normal scores](https://github.com/StatFunGen/mfsusieR/blob/2306a1bd235fe970524930c83d5800c8deb33f42/R/utils_wavelet.R).
+- [Historical design discussion](https://github.com/StatFunGen/mfsusieR/blob/2306a1bd235fe970524930c83d5800c8deb33f42/inst/openspec/changes/fix-point-prior-floor-and-convergence/design.md).

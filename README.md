@@ -62,6 +62,13 @@ in particular the
 vignette, for worked examples in both single- and multi-outcome
 contexts.
 
+For the rationale behind parameter choices, see
+[Parameter defaults and ATAC-seq settings](vignettes/mfsusie_parameter_defaults.Rmd).
+This versioned guide distinguishes the defaults proposed in
+[PR #23](https://github.com/StatFunGen/mfsusieR/pull/23) from an explicit ATAC
+configuration, and explains prior pooling, convergence, credible-set reporting
+and calibration. The guide identifies which arguments require that PR's API.
+
 ## Citing this work
 
 If you use `mfsusieR::fsusie()` (single-outcome functional
